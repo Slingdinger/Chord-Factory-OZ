@@ -131,7 +131,11 @@ The slots are saved with the project in `chords.work` (a STORE client). There ar
 
 ## How it fits together
 
-| File | What it is |
+The module's source is in [`chords/`](chords), as it is in OctaZach (build 203): octabam's
+`modules/chords` plus this fork's changes. `chords/README.md` is Djibdjib's original technical notes
+(every stock address it hooks, what was measured).
+
+| File (in `chords/`) | What it is |
 |---|---|
 | `chords.c` | The engine: chord building, inversions, spreads, voice leading. Plain C, host-tested. |
 | `adapter.c` | The Octatrack side: the page, its drawing, the MIDI sends, the trig mode, saving. |
@@ -142,6 +146,10 @@ The slots are saved with the project in `chords.work` (a STORE client). There ar
 | `verify.py`, `test_chords.c` | The engine's host tests (every type, root, inversion and spread; voice leading). |
 
 It needs octabam's **STORE** and **PAGES** modules, and works with **SCALES**.
+
+To build it: copy `chords/` over `modules/chords` in an octabam checkout, then build a remix that has
+CHORDS FACTORY in it (OctaZach does). After editing `chords.c` or `adapter.c`, run
+`python3 chords/generate.py` to refresh `chords_unit.s`; after editing `hooks.s` likewise.
 
 `generate.py --check` compares `chords_unit.s` with a fresh compile. A different m68k-elf-gcc version
 produces different (still valid) output, so regenerate with the toolchain you build with.
@@ -164,4 +172,5 @@ produces different (still valid) output, so regenerate with the toolchain you bu
 ## Credits
 
 CHORDS FACTORY is by **Djibdjib**, tested on an MKII (OCTABAM36–43, Nov 2026, with SCALES). octabam is
-by Sam Banks and contributors (MIT). Changes in this repo by Slingdinger.
+by Sam Banks and contributors, under the MIT licence ([`LICENSE`](LICENSE), octabam's). Changes in this
+repo by Slingdinger.
