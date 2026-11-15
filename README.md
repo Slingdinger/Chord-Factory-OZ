@@ -37,7 +37,8 @@ A chord has at most 4 notes, stored as one MIDI trig's NOTE and NOT2–NOT4.
 ![The chord page, empty slot](images/02-page-empty.png)
 
 Across the top: the 16 slots, one per trig key; the picked one is boxed, slots with a chord are filled.
-Below them, six cells for knobs A–F. The bar at the foot shows the picked slot (`CHORDS 1/16`) and, on
+Below them, six cells for knobs A–F, each with its **encoder glyph** underneath: the six encoders as they
+sit on the panel (A B C over D E F), the column's own one filled. The bar at the foot shows the picked slot (`CHORDS 1/16`) and, on
 the right, its chord name (`-` when empty).
 
 ### Building a chord
@@ -162,6 +163,11 @@ produces different (still valid) output, so regenerate with the toolchain you bu
   `ch_fsend` in `hooks.s`, which hands it to 303 FOLLOW's `f3_page_send` when that module is in the
   build (a weak reference), so a MIDI track that FOLLOWs plays its audio track's FM synth. Without
   FOLLOW it's the stock MIDI send, as before.
+
+- **The encoder glyph** (OctaZach 204). Under each column of the page, a small map of the six encoders
+  (A B C over D E F, as on the panel), the column's own encoder a filled square, so you can see which
+  knob turns which value. Drawn in `page_draw` (`adapter.c`). `chords_unit.s` was regenerated with
+  OctaZach's toolchain for this.
 
 ## Ideas / to do
 

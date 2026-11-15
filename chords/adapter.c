@@ -430,6 +430,17 @@ static void page_draw(void) {
     }
     for (int x = X0 + CELL_W; x < PAGE_W - 4; x += CELL_W)
         for (int y = BAND + 1; y < 36; y += 2) fill(s, x - 1, y, x - 1, y, 1);
+    /* The encoder glyph (OctaZach, Zach 14 Nov 2026) under each column's value: the six encoders as
+     * they sit on the panel, A B C over D E F, a dot each, this column's a filled square; 3 x 3 cells
+     * 5 px apart, centred on the column, screen rows 46-53 (2 clear above and below). */
+    for (unsigned k = 0; k < 6; k++) {
+        int cx = X0 + (int)k * CELL_W + CELL_W / 2;
+        for (unsigned e = 0; e < 6; e++) {
+            int x = cx - 6 + (int)(e % 3) * 5, y = e < 3 ? 15 : 10;
+            if (e == k) fill(s, x, y, x + 2, y + 2, 1);
+            else fill(s, x + 1, y + 1, x + 1, y + 1, 1);
+        }
+    }
     /* The band: CHORDS n/16 and the chord's name, white on black. */
     fill(s, 0, 0, PAGE_W - 1, BAND - 1, 0);
     char *p = put_s(ch_text, "CHORDS ");
