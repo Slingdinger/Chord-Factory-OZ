@@ -150,26 +150,33 @@ static void post(unsigned code, unsigned note, unsigned vel, uint32_t length) {
     FN(POST, uint32_t, const uint8_t *)(SYS_QUEUE, r);
 }
 
-void ch_chord_key(unsigned key, unsigned edge) {
-    ready();
-    key &= 15;
-    if (edge) {
-        const ChVoicing *v = &ch_bank[U8(BANK) & 15][key].v;
-        unsigned t = U8(UI_TRACK) & 7;
-        if (ch_held_n[key] || !v->n) return;
-        /* the track's VEL, as stock's CHROMATIC note reads it (0x400436ac) */
-        unsigned vel = U8(U32(BANK_RAM) + U8(UI_PART) * 0x18b2u + t * 0x20u + 0x8f163u);
-        for (unsigned k = 0; k < v->n; k++) {      /* the lowest first: live recording's NOTE, the rest NOT2-4 */
-            ch_held[key][k] = v->note[k];
-            FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(t, v->note[k], vel, 0);
-            post(0x46, v->note[k], vel, 0);
-        }
-        ch_held_at[key] = U32(NOW);
-        ch_held_n[key] = v->n;
-        ch_held_t[key] = (uint8_t)t;
-        ch_current[t] = (uint8_t)(key + 1);
-        return;
+/* The chord keys held, in press order (ch_stack[ch_depth - 1] the newest);
+ * only the newest sounds. A press ends the sounding chord's notes, then plays
+ * its own; letting go of the newest while older keys are held plays the next
+ * newest again (last-pressed priority, as a mono synth's keys). Two chords
+ * sounding at once shared pitches: the first one's release turned off notes
+ * the second still held (the choke, 16 Nov 2026). */
+DATA uint8_t ch_stack[CH_SLOTS], ch_depth;
+DATA uint8_t ch_pg_stack[CH_SLOTS], ch_pg_depth;     /* the same, for the CHORDS page's keys */
+
+static void chord_on(unsigned key) {
+    const ChVoicing *v = &ch_bank[U8(BANK) & 15][key].v;
+    unsigned t = U8(UI_TRACK) & 7;
+    if (!v->n) return;
+    /* the track's VEL, as stock's CHROMATIC note reads it (0x400436ac) */
+    unsigned vel = U8(U32(BANK_RAM) + U8(UI_PART) * 0x18b2u + t * 0x20u + 0x8f163u);
+    for (unsigned k = 0; k < v->n; k++) {      /* the lowest first: live recording's NOTE, the rest NOT2-4 */
+        ch_held[key][k] = v->note[k];
+        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(t, v->note[k], vel, 0);
+        post(0x46, v->note[k], vel, 0);
     }
+    ch_held_at[key] = U32(NOW);
+    ch_held_n[key] = v->n;
+    ch_held_t[key] = (uint8_t)t;
+    ch_current[t] = (uint8_t)(key + 1);
+}
+
+static void chord_off(unsigned key) {
     uint32_t length = U32(NOW) - ch_held_at[key];
     for (unsigned k = 0; k < ch_held_n[key]; k++) {
         FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(ch_held_t[key], ch_held[key][k], 0, 0);
@@ -178,13 +185,44 @@ void ch_chord_key(unsigned key, unsigned edge) {
     ch_held_n[key] = 0;
 }
 
+static int stack_find(unsigned key) {
+    for (unsigned i = 0; i < ch_depth; i++) if (ch_stack[i] == key) return (int)i;
+    return -1;
+}
+
+void ch_chord_key(unsigned key, unsigned edge) {
+    ready();
+    key &= 15;
+    int i = stack_find(key);
+    if (edge) {
+        if (i >= 0 || !ch_bank[U8(BANK) & 15][key].v.n) return;
+        if (ch_depth) chord_off(ch_stack[ch_depth - 1]);     /* its notes off first: shared pitches start again */
+        ch_stack[ch_depth++] = (uint8_t)key;
+        chord_on(key);
+        return;
+    }
+    if (i < 0) return;
+    unsigned top = (unsigned)i == ch_depth - 1u;
+    for (unsigned j = (unsigned)i; j + 1 < ch_depth; j++) ch_stack[j] = ch_stack[j + 1];
+    ch_depth--;
+    if (!top) return;                                         /* an older key: silent already */
+    chord_off(key);
+    if (ch_depth) chord_on(ch_stack[ch_depth - 1]);           /* the one still held, again */
+}
+
+/* Every chord key let go at once (the keys left CHORDS). */
+void ch_chord_release_all(void) {
+    if (ch_depth) chord_off(ch_stack[ch_depth - 1]);
+    ch_depth = 0;
+}
+
 /* The trig LEDs in CHORDS: a slot that holds a chord green, a key held
  * yellow, an empty slot dark. */
 void ch_leds(void) {
     ready();
     const ChSlot *bank = ch_bank[U8(BANK) & 15];
     for (unsigned k = 0; k < CH_SLOTS; k++) {
-        unsigned held = ch_held_n[k] != 0, full = bank[k].v.n != 0;
+        unsigned held = stack_find(k) >= 0, full = bank[k].v.n != 0;
         FN(SET_LEVEL, unsigned, unsigned)(2 * k, held ? 15 : 0);
         FN(LED_ON, unsigned)(2 * k);
         FN(SET_LEVEL, unsigned, unsigned)(2 * k + 1, held || full ? 15 : 0);
@@ -478,6 +516,7 @@ static void select_slot(unsigned i) {
 void ch_win_closed(void) {
     silence();
     ch_win = 0;
+    ch_pg_depth = 0;
     if (ch_pushed) {
         ch_pushed = 0;
         FN(LPOP, const void *)(ch_layer);
@@ -519,8 +558,7 @@ void ch_page_tick(void) {
     /* A chord key still held when the keys leave CHORDS (another trig mode,
      * audio mode): its release goes elsewhere, so its notes end here. */
     if (U32(TRIG_MODE) != 2 || !U32(MIDI_MODE))
-        for (unsigned k = 0; k < CH_SLOTS; k++)
-            if (ch_held_n[k]) ch_chord_key(k, 0);
+        ch_chord_release_all();
     if (!ch_win) return;
     if (U32(PAGE) != 0 || !U32(MIDI_MODE) || U32(U32(SETUP) + 8)) { page_close(); return; }
     unsigned t = U8(UI_TRACK) & 7, b = U8(BANK) & 15;
@@ -634,13 +672,28 @@ void ch_key_down(unsigned code) {
         page_draw();
         return;
     }
+    for (unsigned i = 0; i < ch_pg_depth; i++) if (ch_pg_stack[i] == k) return;
+    ch_pg_stack[ch_pg_depth++] = (uint8_t)k;
     select_slot(k);
     sound(&slot()->v, 1);
     page_draw();
 }
 
+/* Let go: the newest key held ends its chord, and the next newest still held
+ * is chosen and heard again (as CHORDS' keys, ch_chord_key). */
 void ch_key_up(unsigned code) {
-    if (ch_on_held && (code & 15) == ch_slot) silence();
+    unsigned k = code & 15, i = 0;
+    while (i < ch_pg_depth && ch_pg_stack[i] != k) i++;
+    if (i == ch_pg_depth) return;
+    unsigned top = i == ch_pg_depth - 1u;
+    for (; i + 1 < ch_pg_depth; i++) ch_pg_stack[i] = ch_pg_stack[i + 1];
+    ch_pg_depth--;
+    if (!top || k != ch_slot) return;
+    if (ch_pg_depth && ch_win) {
+        select_slot(ch_pg_stack[ch_pg_depth - 1]);
+        sound(&slot()->v, 1);
+        page_draw();
+    } else if (ch_on_held) silence();
 }
 
 /* An encoder pushed: nothing (a push nudges the knob). */

@@ -108,6 +108,10 @@ held. The box on the main page shows how many slots hold a chord and the sixteen
 
 The chord goes through the stock CHROMATIC note, so the arpeggiator and the KEY take it as held keys.
 
+**Two keys at once:** the last one pressed plays. Hold trig 1, press trig 2: trig 1's chord stops and
+trig 2's plays. Let go of trig 2 while trig 1 is still held: trig 1's chord plays again. Letting go
+of a key that isn't the one sounding does nothing. The chord page's keys work the same way.
+
 ---
 
 ## Putting chords on steps
@@ -168,6 +172,13 @@ produces different (still valid) output, so regenerate with the toolchain you bu
   (A B C over D E F, as on the panel), the column's own encoder a filled square, so you can see which
   knob turns which value. Drawn in `page_draw` (`adapter.c`). `chords_unit.s` was regenerated with
   OctaZach's toolchain for this.
+
+- **Last-pressed priority** (OctaZach 216). Holding a chord key and pressing another used to sound both
+  chords, and letting go of the first turned off notes the second still held (shared pitches), so the
+  second chord was cut. Now the keys held are kept in press order and only the newest sounds: a new
+  key ends the sounding chord's notes before its own start, and letting go of the newest plays the
+  next one still held again. `ch_chord_key` (trig mode) and `ch_key_down` / `ch_key_up` (the page) in
+  `adapter.c`; `verify_chords`' `stack` run checks the note order under the emulator.
 
 ## Ideas / to do
 
