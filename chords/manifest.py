@@ -27,7 +27,7 @@ generate.py builds chords_unit.s from it, adapter.c and hooks.s.
 import runpy
 from pathlib import Path
 
-from remix.schema import Category, Detour, Gate, Kind, Linked, Module, Poke, Proof, SymbolRef
+from remix.schema import Category, Detour, Gate, Kind, Linked, Module, Poke, Evidence, Level, SymbolRef
 
 H = bytes.fromhex
 MIDI_MODES = 0x400A74C0                 # stock's MIDI trig modes: 0, 1, 4 (TRACKS, CHROMATIC, QUICK MUTE)
@@ -47,10 +47,9 @@ MODULE = Module(
     category=Category.MIDI_USB,
     author="djib",
     author_url="https://github.com/Djibdjib",
-    proof=Proof.HARDWARE,
-    proof_note="the owner's MKII, OCTABAM36-43 (3-5 Nov 2026, the live-djib rig, with SCALES): the page, "
-               "the slots, voice leading, the trig mode, live recording, TRIG + UP, the FUNC keyboard; "
-               "verify_chords (the port), verify.py (the engine)",
+    evidence=(Evidence(Level.UNIT, unit="MKII", who="djib", image="OCTABAM36", date="2026-11-05",
+        note="-43 (3-5 Nov 2026, the live-djib rig, with SCALES): the page, the slots, voice leading, the trig "
+             "mode, live recording, TRIG + UP, the FUNC keyboard; verify_chords (the port), verify.py (the engine)"),),
     doc="Chord progressions for a MIDI track: sixteen slots per bank on the trig keys, each chord "
         "built (root, type, inversion, spread, octave), typed on the trig keys (FUNC) or voiced from "
         "the slot before by voice leading (the smoothest first, then the next ones); a voice moved by "
@@ -79,6 +78,13 @@ MODULE = Module(
         Detour(0x40045502, H("4878000148780009"), "ch", "ch_box_bar",
                "the trig mode box's sample bar for modes 2 / 3: none in MIDI mode (CHORDS plays no sample)",
                pad_to=8),
+        # A MULTI audio track's list is the MIDI list (TRACKS, CHROMATIC, CHORDS, QUICK MUTE): its four
+        # MIDI-mode tests ask ch_on instead (MIDI mode, or a MULTI track); ch_on keeps every register.
+        *(Detour(a, H("4ab980000012"), "ch", "ch_on", why, kind="jsr", pad_to=6) for a, why in (
+            (0x40035A28, "the trig modes' list's rows: the MIDI modes on a MULTI audio track too"),
+            (0x40051F00, "the trig mode list's next step: the MIDI modes on a MULTI audio track too"),
+            (0x40051F70, "the trig mode list's previous step: the MIDI modes on a MULTI audio track too"),
+            (0x40058722, "the trig modes' list's row count: four on a MULTI audio track too"))),
     ),
     pokes=(Poke(0x4005872E, H("7003"), H("7004"), "the MIDI trig modes' list has four rows"),),
     symbol_refs=tuple(SymbolRef(a, MIDI_MODES, "ch", "ch_midimodes", "the MIDI trig modes: 0, 1, 2 (CHORDS), 4")

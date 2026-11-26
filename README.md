@@ -23,6 +23,7 @@ OctaZach.
 | On the chord page, tap a **trig key** | Picks that slot (1–16) and plays its chord while held. |
 | Turn **A–E** | Build the chord: root, type, inversion, spread, octave. |
 | Turn **F** (VOIX) | Voice-lead from the slot before: the smoothest move first. |
+| **UP** on the chord page | The top row: **FILE** (save and load banks), **KEY** (transpose the bank), STRUM. |
 | **FUNC + DOWN**, choose **CHORDS** | The trig keys play the 16 slots. |
 | **GRID REC**, hold trigs, press **UP** | Pick a chord from a list and put it on the held trigs. |
 
@@ -36,17 +37,18 @@ A chord has at most 4 notes, stored as one MIDI trig's NOTE and NOT2–NOT4.
 
 ![The chord page, empty slot](images/02-page-empty.png)
 
-Across the top: the 16 slots, one per trig key; the picked one is boxed, slots with a chord are filled.
+At the top, the [top row](#the-top-row-file-key-strum): FILE, KEY and STRUM. Under it the chord's
+notes, then the 16 slots, one per trig key; the picked one is boxed, slots with a chord are filled.
 Below them, six cells for knobs A–F, each with its **encoder glyph** underneath: the six encoders as they
 sit on the panel (A B C over D E F), the column's own one filled. The bar at the foot shows the picked slot (`CHORDS 1/16`) and, on
 the right, its chord name (`-` when empty).
 
 ### Building a chord
 
-![A chord built on C](images/03-page-built.png)
+![A chord built on C#](images/03-page-built.png)
 
-Turning a knob builds the chord in the picked slot. Its notes appear over the cells (C3, D#3, G3) and its
-name at the bottom right (`Cm`).
+Turning a knob builds the chord in the picked slot. Its notes appear over the slots (C#3, E3, G#3) and
+its name at the bottom right (`C#m`).
 
 | Knob | Cell | What it sets |
 |---|---|---|
@@ -57,22 +59,20 @@ name at the bottom right (`Cm`).
 | E | OCT | The octave. |
 | F | VOIX | Voice leading (next section). |
 
-![D MAJ7, first inversion, drop 3](images/04-page-shaped.png)
+![D# MAJ7, first inversion, drop 3](images/04-page-shaped.png)
 
-*D MAJ7, inversion 1, DRP3: A2, F#3, C#4, D4.*
+*Slot 2: D# MAJ7, inversion 1, DRP3: A#2, G3, D4, D#4.*
 
 ### Voice leading (VOIX)
 
-![Slot 2 voice-led from slot 1](images/05-page-voix.png)
+![Slot 3 voice-led from slot 2](images/05-page-voix.png)
+
+*Three slots filled, slot 3 picked: F#, voice-led from slot 2.*
 
 On a slot after one that holds a chord, knob F steps through ways to voice this chord so it moves as
 little as possible from the one before: shared notes stay put, voices don't cross. The best answer
-comes first (`2/8` here is the second of eight). A voice-led slot shows no INV, SPRD or OCT;
+comes first (`3/8` here is the third of eight). A voice-led slot shows no INV, SPRD or OCT;
 turning one of those builds the chord again from scratch.
-
-![Three slots in the bank](images/07-page-bank.png)
-
-*Three slots filled, slot 3 picked: D, voice-led from slot 2.*
 
 ### With FUNC held
 
@@ -88,6 +88,44 @@ With FUNC held the trig keys are also a keyboard (key 1 = C of the slot's octave
 that note. The chord's notes light green, and with SCALES the track's scale lights too.
 
 A slot is **built** (A–E), **led** (VOIX) or **edited** (notes moved or typed).
+
+### The top row: FILE, KEY, STRUM
+
+![The cursor on FILE](images/11-top-row.png)
+
+**UP** puts the cursor on the top row, **LEFT / RIGHT** move along it, **DOWN** goes back to the slots.
+
+**KEY** transposes the page's bank, -12 to +12 semitones. With the cursor on KEY, any knob moves it a
+semitone. The trig keys, the page and what they record all play the bank's chords that far off; the
+slots themselves stay as they are. Each bank has its own KEY, saved with the project.
+
+![KEY +3](images/12-key.png)
+
+**YES** on KEY opens its menu, to write the KEY in for good:
+
+![KEY's menu](images/13-key-menu.png)
+
+| Row | What it does |
+|---|---|
+| COMMIT TO SLOTS | Moves every chord of the bank by KEY, then sets KEY to +0. |
+| COMMIT TO SEQ TRIGS | Moves the notes on the MIDI track's steps in the pattern by KEY. KEY stays. |
+| COMMIT TO BOTH | Both, then KEY +0. |
+
+A chord or a step that would leave the MIDI note range is left as it is.
+
+**FILE**, then **YES**, opens CHORDS FILES: bank files in the Set's `AUDIO/CHORDS` folder, so a bank
+can move between projects.
+
+![CHORDS FILES](images/14-chords-files.png)
+
+| Key | What it does |
+|---|---|
+| YES on a file | Asks first; YES again replaces the page's bank (all 16 slots) with the file's. |
+| FUNC + YES | Saves the page's bank under a name. The first save makes `AUDIO/CHORDS`. |
+| YES / RIGHT on a `NAME/` row | Opens that folder; LEFT goes back up. Up to 4 deep. |
+| NO | Back to the page. |
+
+**STRUM** isn't built yet.
 
 ---
 
@@ -105,6 +143,11 @@ held. The box on the main page shows how many slots hold a chord and the sixteen
 ![A chord being played](images/09-main-playing.png)
 
 *Trig 2 held: the box shows the chord last played (F, bass A2, voice-led answer 2).*
+
+**On a MULTI audio track** ([MULTI-SAMPLER](https://github.com/Slingdinger/MULTI-SAMPLER)) the trig
+mode list is the MIDI tracks', CHORDS included. The trig keys then play the chord slots of the MIDI
+track with the same number (T1 plays M1's), through MIDI ROUTING. Build the chords on that MIDI
+track's chord page.
 
 The chord goes through the stock CHROMATIC note, so the arpeggiator and the KEY take it as held keys.
 
@@ -130,13 +173,14 @@ Beside SCALES, a chord step plays as written rather than being snapped to the sc
 
 ## Saving
 
-The slots are saved with the project in `chords.work` (a STORE client). There are 16 banks of 16 slots.
+The slots and each bank's KEY are saved with the project in `chords.work` (a STORE client). There are
+16 banks of 16 slots. A bank can also be saved to a file of its own (FILE on the top row).
 
 ---
 
 ## How it fits together
 
-The module's source is in [`chords/`](chords), as it is in OctaZach (build 203): octabam's
+The module's source is in [`chords/`](chords), as it is in OctaZach: octabam's
 `modules/chords` plus this fork's changes. `chords/README.md` is Djibdjib's original technical notes
 (every stock address it hooks, what was measured).
 
@@ -180,9 +224,23 @@ produces different (still valid) output, so regenerate with the toolchain you bu
   next one still held again. `ch_chord_key` (trig mode) and `ch_key_down` / `ch_key_up` (the page) in
   `adapter.c`; `verify_chords`' `stack` run checks the note order under the emulator.
 
-## Ideas / to do
+- **CHORDS on MULTI audio tracks** (OctaZach 244). A MULTI track's trig mode list is the MIDI tracks',
+  and its trig keys play the same-numbered MIDI track's chord slots through MIDI ROUTING (`ch_on`).
 
-- *(add here)*
+- **The top row and CHORDS FILES.** The page sits low under a FILE / KEY / STRUM row. FILE saves and
+  loads a bank as a file in `AUDIO/CHORDS`.
+
+- **KEY.** A transpose per bank, -12 to +12, applied as the chords play and saved in `chords.work`
+  (version 2; version 1 files still load). Its menu writes it into the slots, the sequenced trigs, or
+  both.
+
+## To do
+
+- STRUM (the third name on the top row).
+- Step on a chord trig.
+- KEY transpose from outside the page.
+- Scene mapping (to be defined).
+- A view of every chord in the bank at once.
 
 ---
 

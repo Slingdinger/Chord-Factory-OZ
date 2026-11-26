@@ -65,28 +65,35 @@ trigs, NO closes it). Beside SCALES a chord step plays as written
 | `0x40045502` | `ch_box_bar` | the box's sample play bar (modes 2 / 3): none in MIDI mode |
 | `0x4005872e` | poke `7003` -> `7004` | the MIDI trig modes' list has four rows |
 | `0x40035a24`, `0x40051efc`, `0x40051f6c` | `ch_midimodes` | the MIDI trig modes: 0, 1, 2, 4 |
+| `0x40035a28`, `0x40051f00`, `0x40051f70`, `0x40058722` | `jsr ch_on` | the list's MIDI-mode tests: a MULTI audio track takes the MIDI list too |
 
-## Measured
+## On MULTI audio tracks (OctaZach 244)
 
-- Stock's CHROMATIC note `0x40043664` keeps held notes in 16 cells
-  (note % 16): two voices 16 apart collide and one is left on. CHORDS
-  calls the note routine `0x4009e9a8` directly ✅ (image 37 on the unit).
-- `0x4009e9a8` posts its note events from one static record
-  (`0x46c77bea`); for live recording CHORDS posts its own events per voice
-  to the system queue `0x460d17ae`, and stock's recorder `0x40041bc4`
-  writes NOTE and NOT2-4 ✅.
-- The MIDI track record of a pattern: `pattern + 0x48d0 + t * 0x8b0`,
-  locks at `+0x30 + step * 32`, its CS1 copy at `0x1001614e` ✅.
-- Mode 2's refresh (`0x400454c4`) draws the audio sample's play bar
-  (`fill(0x3d, 8, 0x75, 9)` at `0x40045502`) ✅.
-- The trig LED pass is `0x40043fdc`; its mode dispatch is at `0x40044006`,
-  its common end at `0x400444f8` ✅.
+On an audio track playing MULTI, the trig mode list is the MIDI tracks' (FUNC + UP / DOWN): TRACKS,
+CHROMATIC, CHORDS, QUICK MUTE. SLICES and DELAY CTRL are not offered there. The trig
+keys then play the chord slots of the MIDI track with the same number (T1 plays M1's bank), through
+MIDI ROUTING: the chords sound on whatever that MIDI track is routed to (M1 -> T1 by default) and go
+out as its OUT says. Set the chords up on the MIDI track (its CHORDS page). Port: a Dm7 in M1's slot 1,
+T1 MULTI in CHORDS, trig 1 held -> four MULTI voices in sustain, the box shows Dm7.
 
-## Status
+## The page's top row and CHORDS FILES (OctaZach R2)
 
-On the owner's MKII in the live-djib rig, OCTABAM36-43 (3-5 Nov 2026,
-with SCALES): the page, voice leading, the trig mode, live recording,
-TRIG + UP, the FUNC keyboard. Gates: `modules/chords/verify.py` (the
-engine on the host: every type, root, inversion and spread; voice
-leading), `tools/verify/verify_chords.py` (the port: test remixes
-`chords`, with SCALES, and `chords-alone`, without it).
+The page sits low, and its top row reads FILE, KEY and STRUM. UP puts the cursor on the row,
+LEFT and RIGHT move along it, and DOWN takes it back to the slots. STRUM is not built yet.
+
+KEY is each bank's transpose, -12 to +12 semitones: with the cursor on it any encoder moves it a
+semitone. The trig keys, the page's audition and what they record play the bank's chords that far
+off; the slots stay as they are. It is saved in chords.work (version 2). YES on KEY opens its menu:
+COMMIT TO SLOTS, COMMIT TO SEQ TRIGS, COMMIT TO BOTH.
+
+FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfolders (`NAME/`, up to
+4 deep) and its bank files (`<name>.CHORDS`).
+
+- YES or RIGHT on a folder opens it, and LEFT goes back up.
+- YES on a file asks first; YES again replaces the page's bank (all 16 slots) with the file's, and NO keeps it.
+- FUNC + YES saves the page's bank under a name (the stock name editor; on a file's row, its name).
+  The first save makes `AUDIO/CHORDS`.
+- NO goes back to the page.
+
+A file is `OZ CHORDS BANK1` and a newline, then the 16 slots packed as chords.work packs them.
+Each slot is checked on a load, as chords.work's are.
