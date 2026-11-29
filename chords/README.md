@@ -13,9 +13,8 @@ client).
 
 SRC pressed again on MIDI NOTE opens the atelier (a PAGES client); again
 closes it. The band shows `CHORDS n/16` and the chord last played. Under the
-top row, the notes row: the chord's notes lowest first, centred, a `+` after the last.
-Then the chord's name (`C MAJ`, `D MIN7`: the root and the TYPE column's name) hard left of the
-sixteen slots, and six cells:
+top row, the notes row: the chord's notes lowest first and a `+` after the last (none at eight),
+centred. Then the sixteen slots in a row of their own, and six cells:
 
 | encoder | | with FUNC held |
 | --- | --- | --- |
@@ -26,11 +25,11 @@ sixteen slots, and six cells:
 | E | OCT | BASS: free or the root |
 | F | VOIX: the next / previous voice-leading answer, from any chord after a slot that holds one: `n/m`, the lowest four notes led, then `An/m`, every note led | GAMME: the scale's chord on the next degree (SCALES) |
 
-**The notes row.** UP from the slots puts the cursor on it (UP again: the top row). LEFT / RIGHT
-move along it. On a note, LEVEL moves it a semitone a detent, over the others (no unison), and
-turned below the bottom it goes; while the chord sounds, only that note is sent again. The cursor
-reaches the name from the first note (LEFT). YES on a `+` adds the note before it an octave up. YES on the
-name opens CHORD FILES, the FILE window for single chords (`AUDIO/CHORDS/<name>.CHORD`): YES
+**The notes row.** UP from the slots puts the cursor on its first note (UP again: the chord's name
+on the top row). LEFT / RIGHT move along it. On a note, LEVEL moves it a semitone a detent, over
+the others (no unison), and turned below the bottom it goes; while the chord sounds, only that
+note is sent again. YES on a `+` adds the note before it an octave up. YES on the name opens
+CHORD FILES, the FILE window for single chords (`AUDIO/CHORDS/<name>.CHORD`): YES
 loads one into the slot (after a confirm), FUNC + YES saves the slot's chord.
 
 A slot is **built** (ROOT .. OCT), **led** (VOIX) or **edited** (notes
@@ -90,8 +89,9 @@ T1 MULTI in CHORDS, trig 1 held -> four MULTI voices in sustain, the box shows D
 
 ## The page's top row and CHORDS FILES (OctaZach R2)
 
-The page sits low, and its top row reads FILE, KEY and STRUM. UP puts the cursor on the row,
-LEFT and RIGHT move along it, and DOWN takes it back to the slots.
+The page sits low, and its top row reads FILE, KEY, the chord's name (`CMAJ`, `DMIN7`: the root
+and the TYPE column's name) and STRUM, evenly apart, a dotted divider between them. UP from the notes row puts the cursor on the
+name, LEFT and RIGHT move along the row, and DOWN takes it back to the notes row.
 
 FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfolders (`NAME/`, up to
 4 deep) and its bank files (`<name>.CHORDS`).

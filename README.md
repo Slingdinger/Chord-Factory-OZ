@@ -46,8 +46,8 @@ OctaZach.
 | On the chord page, tap a **trig key** | Picks that slot (1–16) and plays its chord while held. |
 | Turn **A–E** | Build the chord: root, type, inversion, spread, octave. |
 | Turn **F** (VOIX) | Voice-lead from the slot before: the smoothest move first. |
-| **UP** from the slots | The chord's name and its notes: move, add or remove single notes. |
-| **UP** again | The top row: **FILE** (bank files), **KEY** (transpose the bank), **STRUM**. |
+| **UP** from the slots | The chord's notes: move, add or remove single notes. |
+| **UP** again | The top row: **FILE** (bank files), **KEY** (transpose the bank), the chord's name (single-chord files), **STRUM**. |
 | **FUNC + DOWN**, choose **CHORDS** | The trig keys play the 16 slots. |
 | **GRID REC**, hold trigs, press **UP** | Pick a chord from a list and put it on the held trigs. |
 
@@ -64,21 +64,22 @@ NOT2–NOT4; CHORDS keeps the rest with the step.
 
 From the top:
 
-1. **The top row**: FILE, KEY and STRUM ([below](#the-top-row-file-key-strum)).
+1. **The top row**: FILE, KEY, the chord's name (`-` when the slot is empty) and STRUM, with dividers between them
+   ([below](#the-top-row-file-key-strum)).
 2. **The notes row**: the chord's notes, lowest first, centred, with a `+` after the last (up to
    eight notes).
-3. **The chord's name** on the left (`-` when the slot is empty), then **the 16 slots**, one per trig
-   key. The picked one is boxed; slots with a chord are filled.
+3. **The 16 slots** in a row of their own, one per trig key. The picked one is boxed; slots with a
+   chord are filled.
 4. **Six cells** for knobs A–F, each with its **encoder glyph** underneath: the six encoders as they sit
    on the panel (A B C over D E F), the column's own one filled.
 5. **The band** at the foot: the picked slot (`CHORDS 1/16`) and, on the right, the chord last played.
 
 ### Building a chord
 
-![C# MIN built in slot 1](images/03-page-built.png)
+![C#MIN built in slot 1](images/03-page-built.png)
 
-Turning a knob builds the chord in the picked slot. Its notes fill the notes row (C#3 E3 G#3) and its
-name appears beside the slots (`C# MIN`).
+Turning a knob builds the chord in the picked slot. Its notes fill the notes row (C#3 E3 G#3) and
+its name shows on the top row (`C#MIN`).
 
 | Knob | Cell | What it sets |
 |---|---|---|
@@ -89,15 +90,15 @@ name appears beside the slots (`C# MIN`).
 | E | OCT | The octave. |
 | F | VOIX | Voice leading (next section). |
 
-![D# MAJ7, first inversion, drop 3](images/04-page-shaped.png)
+![D#MAJ7, first inversion, drop 3](images/04-page-shaped.png)
 
-*Slot 2: D# MAJ7, inversion 1, DRP3: A#2 G3 D4 D#4.*
+*Slot 2: D#MAJ7, inversion 1, DRP3: A#2 G3 D4 D#4.*
 
 ### Voice leading (VOIX)
 
 ![Slot 3 voice-led from slot 2](images/05-page-voix.png)
 
-*Slot 3: F# MAJ, voice-led from slot 2, the third of eight answers.*
+*Slot 3: F#MAJ, voice-led from slot 2, the third of eight answers.*
 
 On a slot after one that holds a chord, knob F steps through ways to voice this chord so it moves as
 little as possible from the one before: shared notes stay put, voices don't cross. The best answer
@@ -109,12 +110,12 @@ the chord again.
 
 ![Five slots filled](images/07-page-bank.png)
 
-*A bank in progress: D MIN7, G 7, C MAJ7, A MIN (led), E MIN.*
+*A bank in progress: DMIN7, G7, CMAJ7, AMIN (led), EMIN.*
 
 ### The notes row
 
-**UP** from the slots puts the cursor on the chord's name; **RIGHT** moves onto the notes, **LEFT**
-back. **DOWN** returns to the slots.
+**UP** from the slots puts the cursor on the first note; **LEFT / RIGHT** move along the row.
+**UP** again goes to the chord's name on the top row, and **DOWN** returns to the slots.
 
 ![The cursor on a note](images/15-notes-row.png)
 
@@ -126,11 +127,11 @@ back. **DOWN** returns to the slots.
 
 ![A# moved up to B](images/16-note-moved.png)
 
-*The second note moved from A#2 to B2. The name follows (F# SUS4) and VOIX reads EDIT.*
+*The second note moved from A#2 to B2. The name follows (F#SUS4) and VOIX reads EDIT.*
 
 ![A note added](images/17-note-added.png)
 
-*E MIN with B3 added: YES on the `+` after G3.*
+*EMIN with B3 added: YES on the `+` after G3.*
 
 ![Eight notes](images/18-eight-notes.png)
 
@@ -153,7 +154,7 @@ colours (tonic yellow, scale red). Without SCALES, C major in the same colours.
 
 ![The cursor on the name](images/19-name-cursor.png)
 
-**YES** on the chord's name opens CHORD FILES: single chords saved as files
+**YES** on the chord's name (top row) opens CHORD FILES: single chords saved as files
 (`AUDIO/CHORDS/<name>.CHORD`), so one chord can move between slots, banks and projects.
 
 ![CHORD FILES](images/20-chord-files.png)
@@ -170,8 +171,8 @@ colours (tonic yellow, scale red). Without SCALES, C major in the same colours.
 
 ![The cursor on FILE](images/11-top-row.png)
 
-From the name, **UP** again puts the cursor on the top row. **LEFT / RIGHT** move along it, **DOWN**
-goes back.
+**UP** from the notes row puts the cursor on the chord's name, between KEY and STRUM. **LEFT /
+RIGHT** move along the row (FILE, KEY, the name, STRUM), **DOWN** goes back to the notes.
 
 ### KEY
 
@@ -359,16 +360,16 @@ produces different (still valid) output, so regenerate with the toolchain you bu
   still held again (`ch_chord_key`, `ch_key_down` / `ch_key_up` in `adapter.c`).
 - **CHORDS on MULTI audio tracks.** A MULTI track's trig mode list is the MIDI tracks', and its trig
   keys play the same-numbered MIDI track's chord slots through MIDI ROUTING (`ch_on`).
-- **The top row and CHORDS FILES.** The page sits low under a FILE / KEY / STRUM row. FILE saves and
+- **The top row and CHORDS FILES.** The page sits low under a FILE / KEY / name / STRUM row. FILE saves and
   loads a bank as a file in `AUDIO/CHORDS`.
 - **KEY.** A transpose per bank, applied as the chords play, with a menu to commit it.
 - **STRUM.** A global strum per bank and OWN slots; MODE, LEN A / LEN B on the crossfader, CRV, OCT;
   live, under the ARP, and on recorded steps.
 - **Eight notes.** A chord holds up to eight; the notes row edits them one at a time; VOIX leads every
   note too; CHORD FILES saves single chords.
-- **Names.** Chords are named `C MAJ`, `D MIN7`: beside the slots, in the band and in the picker.
-- **Layout.** The name has its own space left of the slots, the slot boxes are evenly spaced and
-  the notes row is centred.
+- **Names.** Chords are named `CMAJ`, `DMIN7`: on the top row, in the band and in the picker.
+- **Layout.** The chord's name sits on the top row between KEY and STRUM. The top row has
+  dividers; it and the notes row are centred, and the slots have a row of their own.
 - **No trig mode box** on the main page in CHORDS mode; the chord page's band shows the chord last
   played instead.
 

@@ -1020,7 +1020,7 @@ DATA uint8_t  ch_slot;          /* the slot edited, 0..15 */
 DATA uint8_t  ch_func;          /* FUNC as last drawn */
 DATA uint8_t  ch_answers;       /* LEAD's answers for the slot edited, 0 when not LEAD */
 DATA uint8_t  ch_answers_all;   /* V0: the same, every voice led (lead CH_LEAD_MAX + n) */
-DATA uint8_t  ch_ncur;          /* V0: the notes row's cursor (ch_menu 4): 0 the name, k note k */
+DATA uint8_t  ch_ncur;          /* V0: the notes row's cursor (ch_menu 4): note k (V6: the name is ch_menu 5) */
 uint8_t  ch_win_t, ch_win_b;    /* the track and bank the page shows */
 char     ch_text[12];
 
@@ -1120,8 +1120,7 @@ static void chord_label(const ChVoicing *v, char *out) {
     unsigned r, t;
     if (!v->n) { out[0] = '-'; out[1] = 0; return; }
     if (!ch_identify(v, &r, &t) || t >= sizeof type_cells / sizeof type_cells[0]) { out[0] = '?'; out[1] = 0; return; }
-    char *p = put_s(out, note_names[r]);
-    *p++ = ' ';
+    char *p = put_s(out, note_names[r]);       /* V5: one block, CMAJ7 */
     p = put_s(p, type_cells[t]);
     *p = 0;
 }
@@ -1167,8 +1166,7 @@ static const char *func_value(const ChSlot *c, unsigned k) {
 
 /* R2: the page's top row; 0 the cursor is on the slots, 1 FILE, 2 KEY, 3 STRUM. */
 DATA uint8_t ch_menu;
-enum { MENU_M = 4 };
-static const char *const menu_names[3] = {"FILE", "KEY", "STRUM"};
+enum { MENU_M = 4, NAME_W = 25 };         /* V6: the name's cell on the top row (C#MAJ7) */
 static char key_text[10];
 /* KEY +3, KEY -2, KEY +0 */
 static const char *key_label(int k) {
@@ -1226,31 +1224,40 @@ static void page_draw(void) {
     fill(s, 0, 0, PAGE_W - 1, PAGE_H - 1, 0);
     /* Everything sits low (R1), the rows above the notes free. The notes, lowest left, on screen
      * rows 14..20. */
-    /* V0: the notes row, screen rows 14..20: the chord's notes lowest first in eight places 16 px
-     * apart, '+' where there is none; the cursor (ch_menu 4) inverted. V3: the chord's name moved to
-     * the slots' row (its place 0), hard left of the sixteen boxes. */
+    /* V6: the notes row, screen rows 14..20: the chord's notes lowest first and one '+' after the
+     * last (none at eight), centred as a group; the cursor (ch_menu 4, ch_ncur 1..) inverted. Each
+     * note takes its own width (a sharp's is 13 px, a natural's 7), 5 px between them, less when
+     * the row is long (3 with eight sharps). The chord's name is on the top row. */
     char nm[12];
     chord_label(&c->v, nm);
     unsigned last = c->v.n < CH_VOICES ? c->v.n + 1 : c->v.n;
     if (ch_ncur > last) ch_ncur = (uint8_t)last;
-    /* V4: the notes and one '+' (none at eight), centred as a group */
-    int x0 = PAGE_W / 2 - 8 * (int)last;
-    for (unsigned k = 0; k < last; k++) {
-        int cx = x0 + 8 + 16 * (int)k;
-        centred(FONT, s, cx, 44, k < c->v.n ? note_name(c->v.note[k]) : "+");
-        if (ch_menu == 4 && ch_ncur == k + 1u) fill(s, cx - 7, 43, cx + 7, 50, -1);
+    if (!ch_ncur) ch_ncur = 1;
+    int sum = 0, n1 = (int)last - 1, g = 5;
+    for (unsigned k = 0; k < last; k++) sum += width(FONT, k < c->v.n ? note_name(c->v.note[k]) : "+");
+    if (n1 && sum + g * n1 > PAGE_W - 2) {
+        g = (PAGE_W - 2 - sum) / n1;
+        if (g < 1) g = 1;
     }
-    /* The chord's name, then the sixteen slots: a box each, filled when it holds a chord, the one
+    int x = (PAGE_W - sum - g * n1) / 2;
+    if (x < 1) x = 1;
+    for (unsigned k = 0; k < last; k++) {
+        const char *t = k < c->v.n ? note_name(c->v.note[k]) : "+";
+        int w = width(FONT, t);
+        if (x + w > PAGE_W - 1) break;
+        text(FONT, s, x, 44, t);
+        if (ch_menu == 4 && ch_ncur == k + 1u) fill(s, x - 1, 43, x + w, 50, -1);
+        x += w + g;
+    }
+    /* The sixteen slots, a row of their own: a box each, filled when it holds a chord, the one
      * edited outlined twice; screen rows 24..29. */
-    text(FONT, s, 1, 34, nm);
-    if (ch_menu == 4 && !ch_ncur) fill(s, 0, 33, width(FONT, nm) + 1, 40, -1);
-    for (unsigned i = 0; i < CH_SLOTS; i++) {       /* V4: 5 px apart, at the right: 46 px for the name */
-        int x = PAGE_W - 1 - 16 * 5 + (int)i * 5;
-        fill(s, x + 1, 34, x + 4, 39, 1);
-        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 3, 38, 0);
+    for (unsigned i = 0; i < CH_SLOTS; i++) {
+        int x = X0 + (int)i * 8;
+        fill(s, x + 1, 34, x + 6, 39, 1);
+        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 5, 38, 0);
         if (i == ch_slot) {
-            fill(s, x, 33, x + 5, 33, 1);
-            fill(s, x, 40, x + 5, 40, 1);
+            fill(s, x, 33, x + 7, 33, 1);
+            fill(s, x, 40, x + 7, 40, 1);
         }
     }
     /* Labels and values: screen rows 37 and 45. */
@@ -1272,16 +1279,29 @@ static void page_draw(void) {
             else fill(s, x + 1, y + 1, x + 1, y + 1, 1);
         }
     }
-    /* The top row (R2): FILE at the left, KEY in the middle, STRUM at the right, the same margin
-     * at both edges; UP puts the cursor on it (inverted), DOWN takes it back to the slots. */
-    for (unsigned m = 0; m < 3; m++) {
-        const char *nm = menu_names[m];
-        if (m == 1 && (ch_key[ch_win_b] || ch_menu == 2)) nm = key_label(ch_key[ch_win_b]);
-        if (m == 2) nm = ch_strum_all ? "STRUM ON" : "STRUM OFF";
-        int w = width(FONT, nm);
-        int x = m == 0 ? MENU_M : m == 1 ? (PAGE_W - w) / 2 : PAGE_W - MENU_M - w;
-        text(FONT, s, x, 55, nm);
-        if (ch_menu == m + 1u) fill(s, x - 3, 53, x + w + 1, 62, -1);
+    /* The top row (R2; V6): FILE, KEY, the chord's name and STRUM, evenly apart and centred as a
+     * group; the name sits in a cell as wide as the longest name (NAME_W) so the others stay put
+     * as the chord changes. UP puts the cursor on it (inverted), DOWN takes it back down. */
+    {
+        const char *it[4] = {"FILE", "KEY", nm, ch_strum_all ? "STRUM ON" : "STRUM OFF"};
+        static const uint8_t id[4] = {1, 2, 5, 3};          /* the item's ch_menu */
+        int w[4], tot = 0;
+        if (ch_key[ch_win_b] || ch_menu == 2) it[1] = key_label(ch_key[ch_win_b]);
+        for (unsigned m = 0; m < 4; m++) { w[m] = width(FONT, it[m]); tot += m == 2 ? NAME_W : w[m]; }
+        int gap = (PAGE_W - 2 * MENU_M - tot) / 3;
+        if (gap > 12) gap = 12;
+        if (gap < 5) gap = 5;
+        int mx = (PAGE_W - tot - 3 * gap) / 2;
+        for (unsigned m = 0; m < 4; m++) {
+            int cw = m == 2 ? NAME_W : w[m], tx = mx + (cw - w[m]) / 2;
+            text(FONT, s, tx, 55, it[m]);
+            if (ch_menu == id[m]) fill(s, tx - 3, 53, tx + w[m] + 1, 62, -1);
+            /* V8: a dotted divider before the next item, as between the cells below; midway
+             * between the two cursors' fills (3 px left of a text, 1 right) */
+            if (m < 3)
+                for (int y = 53, dx = mx + cw + (gap - 2) / 2; y < 63; y += 2) fill(s, dx, y, dx, y, 1);
+            mx += cw + gap;
+        }
     }
     fill(s, 0, 51, PAGE_W - 1, 51, 1);
     /* KEY's menu (R3): a box over the page, its title KEY +n, three rows, the cursor inverted.
@@ -2144,8 +2164,7 @@ static void fw_back(void) {
     if (ch_fw_win) FN(WDESTROY, uint32_t *)(&ch_fw_win);
     ch_fw_closed();
     ch_page_open();
-    ch_menu = fw_one ? 4 : 1;
-    ch_ncur = 0;
+    ch_menu = fw_one ? 5 : 1;
     page_draw();
 }
 
@@ -2359,18 +2378,20 @@ static void sm_open(void);
 void ch_menu_key(unsigned code) {
     if (!ch_win) { ch_win_closed(); return; }
     if (ch_km || ch_sm) return;
-    /* V0: the notes row (4) between the slots (0) and the top row (1..3) */
-    unsigned n = slot()->v.n, last = n < CH_VOICES ? n + 1 : n;   /* the name, the notes, one '+' */
-    if (code == 0x33) { if (!ch_menu) { ch_menu = 4; ch_ncur = 0; } else if (ch_menu == 4) ch_menu = 1; }
-    else if (code == 0x20) { if (ch_menu == 4) ch_menu = 0; else if (ch_menu) { ch_menu = 4; ch_ncur = 0; } }
-    else if (code == 0x34) { if (ch_menu == 4) { if (ch_ncur) ch_ncur--; } else if (ch_menu > 1) ch_menu--; }
-    else if (code == 0x21) { if (ch_menu == 4) { if (ch_ncur < last) ch_ncur++; } else if (ch_menu && ch_menu < 3) ch_menu++; }
+    /* V0: the notes row (4) between the slots (0) and the top row. V6: the top row is FILE (1),
+     * KEY (2), the chord's name (5), STRUM (3); UP from the notes lands on the name. */
+    unsigned n = slot()->v.n, last = n < CH_VOICES ? n + 1 : n;   /* the notes, one '+' */
+    static const uint8_t left[6] = {0, 1, 1, 5, 4, 2}, right[6] = {0, 2, 5, 3, 4, 3};
+    if (code == 0x33) { if (!ch_menu) { ch_menu = 4; ch_ncur = 1; } else if (ch_menu == 4) ch_menu = 5; }
+    else if (code == 0x20) { if (ch_menu == 4) ch_menu = 0; else if (ch_menu) { ch_menu = 4; ch_ncur = 1; } }
+    else if (code == 0x34) { if (ch_menu == 4) { if (ch_ncur > 1) ch_ncur--; } else ch_menu = left[ch_menu]; }
+    else if (code == 0x21) { if (ch_menu == 4) { if (ch_ncur < last) ch_ncur++; } else ch_menu = right[ch_menu]; }
     else if (code == 0x31) {
         if (ch_menu == 4) {
-            if (!ch_ncur) { fw_one = 1; fw_open(); return; }
             if (ch_ncur > n) note_add(slot());
             return;
         }
+        if (ch_menu == 5) { fw_one = 1; fw_open(); return; }
         if (ch_menu == 1) { fw_one = 0; fw_open(); return; }
         if (ch_menu == 2) { km_open(); return; }
         if (ch_menu == 3) sm_open();
