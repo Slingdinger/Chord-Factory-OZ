@@ -12,9 +12,9 @@ client).
 ## The page
 
 SRC pressed again on MIDI NOTE opens the atelier (a PAGES client); again
-closes it. The band shows `CHORDS n/16` and the chord last played. Under the
-top row, the notes row: the chord's notes lowest first and a `+` after the last (none at eight),
-centred. Then the sixteen slots in a row of their own, and six cells:
+closes it. Under the top row, the notes row: the chord's notes lowest first and a `+` after the
+last (none at eight), from the left. Then the sixteen slots in a row of their own, and six equal
+cells, each with its label, value and encoder glyph centred:
 
 | encoder | | with FUNC held |
 | --- | --- | --- |
@@ -52,9 +52,7 @@ play the bank's slots through stock's CHROMATIC note, one call per voice,
 so the arpeggiator and the KEY take the chord as keys held. LEDs: green
 for a slot that holds a chord, yellow while held. No trig mode box is drawn
 on the main screen while CHORDS is the mode: the MIDI pages keep their whole height (the
-CHORDS page and the LEDs show the chords). The CHORDS page's band shows the chord the keys last
-played, as the box did: its name, its bass and how it was made (a built chord's spread, `VOIX n`
-or `EDIT`); before any is played, the edited slot's name.
+CHORDS page and the LEDs show the chords). The CHORDS page has no band at its foot.
 
 A chord goes on a trig by live recording (one trig: NOTE and NOT2-4) or,
 in GRID RECORDING, with trigs held and **UP**: a chooser of MAIN MENU's
@@ -89,9 +87,11 @@ T1 MULTI in CHORDS, trig 1 held -> four MULTI voices in sustain, the box shows D
 
 ## The page's top row and CHORDS FILES (OctaZach R2)
 
-The page sits low, and its top row reads FILE, KEY, the chord's name (`CMAJ`, `DMIN7`: the root
-and the TYPE column's name) and STRUM, evenly apart, a dotted divider between them. UP from the notes row puts the cursor on the
-name, LEFT and RIGHT move along the row, and DOWN takes it back to the notes row.
+The page's top row reads the chord's name, FILE, KEY and STRUM, a dotted divider before each of
+the last three. The name is the root in capitals and the type in small letters (`C#m`, `Dmaj7`;
+a major triad is its root alone), hard left in a column as wide as the longest name. FILE, KEY and
+STRUM are centred between their dividers. UP from the notes row puts the cursor on the name, LEFT
+and RIGHT move along the row, and DOWN takes it back to the notes row.
 
 FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfolders (`NAME/`, up to
 4 deep) and its bank files (`<name>.CHORDS`).
