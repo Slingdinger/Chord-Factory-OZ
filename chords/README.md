@@ -13,7 +13,7 @@ client).
 
 SRC pressed again on MIDI NOTE opens the atelier (a PAGES client); again
 closes it. The band shows `CHORDS n/16` and the chord last played. Under the
-top row, the notes row: the chord's notes lowest first in eight places, `+` where there is none.
+top row, the notes row: the chord's notes lowest first, centred, a `+` after the last.
 Then the chord's name (`C MAJ`, `D MIN7`: the root and the TYPE column's name) hard left of the
 sixteen slots, and six cells:
 

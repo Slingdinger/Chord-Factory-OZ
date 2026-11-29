@@ -1233,8 +1233,10 @@ static void page_draw(void) {
     chord_label(&c->v, nm);
     unsigned last = c->v.n < CH_VOICES ? c->v.n + 1 : c->v.n;
     if (ch_ncur > last) ch_ncur = (uint8_t)last;
-    for (unsigned k = 0; k < CH_VOICES; k++) {
-        int cx = 8 + 16 * (int)k;
+    /* V4: the notes and one '+' (none at eight), centred as a group */
+    int x0 = PAGE_W / 2 - 8 * (int)last;
+    for (unsigned k = 0; k < last; k++) {
+        int cx = x0 + 8 + 16 * (int)k;
         centred(FONT, s, cx, 44, k < c->v.n ? note_name(c->v.note[k]) : "+");
         if (ch_menu == 4 && ch_ncur == k + 1u) fill(s, cx - 7, 43, cx + 7, 50, -1);
     }
@@ -1242,13 +1244,13 @@ static void page_draw(void) {
      * edited outlined twice; screen rows 24..29. */
     text(FONT, s, 1, 34, nm);
     if (ch_menu == 4 && !ch_ncur) fill(s, 0, 33, width(FONT, nm) + 1, 40, -1);
-    for (unsigned i = 0; i < CH_SLOTS; i++) {
-        int x = 32 + (int)i * 6;
-        fill(s, x + 1, 34, x + 5, 39, 1);
-        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 4, 38, 0);
+    for (unsigned i = 0; i < CH_SLOTS; i++) {       /* V4: 5 px apart, at the right: 46 px for the name */
+        int x = PAGE_W - 1 - 16 * 5 + (int)i * 5;
+        fill(s, x + 1, 34, x + 4, 39, 1);
+        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 3, 38, 0);
         if (i == ch_slot) {
-            fill(s, x, 33, x + 6, 33, 1);
-            fill(s, x, 40, x + 6, 40, 1);
+            fill(s, x, 33, x + 5, 33, 1);
+            fill(s, x, 40, x + 5, 40, 1);
         }
     }
     /* Labels and values: screen rows 37 and 45. */

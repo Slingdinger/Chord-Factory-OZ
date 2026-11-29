@@ -65,7 +65,8 @@ NOT2–NOT4; CHORDS keeps the rest with the step.
 From the top:
 
 1. **The top row**: FILE, KEY and STRUM ([below](#the-top-row-file-key-strum)).
-2. **The notes row**: the chord's notes, lowest first, in eight places; `+` where there is none.
+2. **The notes row**: the chord's notes, lowest first, centred, with a `+` after the last (up to
+   eight notes).
 3. **The chord's name** on the left (`-` when the slot is empty), then **the 16 slots**, one per trig
    key. The picked one is boxed; slots with a chord are filled.
 4. **Six cells** for knobs A–F, each with its **encoder glyph** underneath: the six encoders as they sit
@@ -366,6 +367,8 @@ produces different (still valid) output, so regenerate with the toolchain you bu
 - **Eight notes.** A chord holds up to eight; the notes row edits them one at a time; VOIX leads every
   note too; CHORD FILES saves single chords.
 - **Names.** Chords are named `C MAJ`, `D MIN7`: beside the slots, in the band and in the picker.
+- **Layout.** The name has its own space left of the slots, the slot boxes are evenly spaced and
+  the notes row is centred.
 - **No trig mode box** on the main page in CHORDS mode; the chord page's band shows the chord last
   played instead.
 
