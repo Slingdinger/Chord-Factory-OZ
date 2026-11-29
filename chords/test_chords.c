@@ -232,12 +232,13 @@ static void test_keyboard(void) {
     ChVoicing w = V(3, 60, 64, 67, 0);
     CHECK(same(&v, &w), "kept sorted");
     CHECK(ch_toggle(&v, 64) && v.n == 2 && v.note[1] == 67 && v.note[2] == CH_NONE, "a key again: out");
-    CHECK(ch_toggle(&v, 70) && ch_toggle(&v, 72) && !ch_toggle(&v, 74), "four voices at most");
+    CHECK(ch_toggle(&v, 70) && ch_toggle(&v, 72) && ch_toggle(&v, 74) && ch_toggle(&v, 76) && ch_toggle(&v, 78)
+          && ch_toggle(&v, 80) && !ch_toggle(&v, 82), "eight voices at most");
     CHECK(ch_move_voice(&v, 1, -20) && v.note[1] == 61, "a voice stops above the one below: %u", v.note[1]);
     CHECK(ch_move_voice(&v, 1, 20) && v.note[1] == 69, "and below the one above: %u", v.note[1]);
     CHECK(!ch_move_voice(&v, 1, 1), "no unison");
-    CHECK(ch_move_voice(&v, 3, 100) && v.note[3] == 127, "the top stops at 127");
-    CHECK(!ch_move_voice(&v, 4, 1), "no fifth voice");
+    CHECK(ch_move_voice(&v, 7, 100) && v.note[7] == 127, "the top stops at 127");
+    CHECK(!ch_move_voice(&v, 8, 1), "no ninth voice");
 }
 
 static void test_slots(void) {
@@ -264,7 +265,9 @@ static void test_slots(void) {
     CHECK(same(&b.v, &best[3]), "LEAD 4: the fourth");
     b.lead = 200;
     ch_slot_apply(&b, &a.v);
-    CHECK(b.lead == n - 1, "the lead index clamps: %u", b.lead);
+    CHECK(b.lead >= CH_LEAD_MAX && b.lead < 2 * CH_LEAD_MAX, "the lead index clamps (every voice's): %u", b.lead);
+    b.lead = 7;
+    ch_slot_apply(&b, &a.v);
     b.flags = CH_BASS_ROOT;
     ch_slot_apply(&b, &a.v);
     CHECK(b.v.note[0] % 12 == 7, "BASS: G in the bass");
@@ -280,7 +283,7 @@ static void test_slots(void) {
 static void test_file(void) {
     static ChSlot bank[CH_BANKS][CH_SLOTS], back[CH_BANKS][CH_SLOTS];
     static uint8_t buf[CH_FILE_B];
-    CHECK(CH_FILE_B == 3584, "chords.work's payload: %d", (int)CH_FILE_B);
+    CHECK(CH_FILE_B == 4608 && CH_FILE4_B == 3584, "chords.work's payload: %d", (int)CH_FILE_B);
     for (unsigned b = 0; b < CH_BANKS; b++)
         for (unsigned i = 0; i < CH_SLOTS; i++) {
             ChSlot *s = &bank[b][i];
@@ -305,7 +308,7 @@ static void test_file(void) {
         for (unsigned i = 0; i < CH_SLOTS; i++) ok &= !memcmp(&bank[b][i], &back[b][i], sizeof(ChSlot));
     CHECK(ok, "every slot of every bank back");
     uint8_t *p = buf + 1 + CH_VOICES;
-    buf[0] = 9;                                 /* n past 4 */
+    buf[0] = 9;                                 /* n past 8 */
     buf[CH_SLOT_B] = 2; buf[CH_SLOT_B + 1] = 70; buf[CH_SLOT_B + 2] = 60;    /* descending */
     buf[2 * CH_SLOT_B] = 1; buf[2 * CH_SLOT_B + 1] = 200;                    /* past 127 */
     p[3 * CH_SLOT_B + 1] = (uint8_t)ch_ntypes;                               /* no such type */
@@ -313,6 +316,47 @@ static void test_file(void) {
     ch_unpack(buf, back);
     for (unsigned i = 0; i < 5; i++)
         CHECK(!back[0][i].v.n && back[0][i].v.note[0] == CH_NONE && back[0][i].oct == 4, "bad slot %u is cleared", i);
+}
+
+/* V0: eight notes -- typing to eight, the four-note layout read back, every voice led */
+static void test_eight(void) {
+    ChVoicing v = V(0, 0, 0, 0, 0);
+    for (unsigned k = 0; k < 9; k++) ch_toggle(&v, 48 + 3 * k);
+    CHECK(v.n == 8 && v.note[7] == 69, "typing: eight notes at most (%u)", v.n);
+    static ChSlot bank[CH_BANKS][CH_SLOTS], back[CH_SLOTS];
+    static uint8_t old[CH_SLOTS * CH_SLOT4_B];
+    for (unsigned i = 0; i < CH_SLOTS; i++) {
+        ChSlot *s = &bank[0][i];
+        ch_slot_clear(s);
+        s->root = (uint8_t)i % 12; s->type = (uint8_t)(i % ch_ntypes); s->oct = 4;
+        ch_build(s->root, s->type, 0, CH_CLOSE, 4, &s->v);
+        uint8_t *r = old + i * CH_SLOT4_B;
+        r[0] = s->v.n;
+        for (unsigned k = 0; k < 4; k++) r[1 + k] = s->v.note[k];
+        r[5] = s->root; r[6] = s->type; r[7] = s->inv; r[8] = s->spread; r[9] = s->oct;
+        r[10] = s->lead; r[11] = s->mode; r[12] = s->degree; r[13] = s->flags;
+    }
+    ch_unpack4(old, CH_SLOTS, back);
+    unsigned ok = 1;
+    for (unsigned i = 0; i < CH_SLOTS; i++) ok &= !memcmp(&bank[0][i], &back[i], sizeof(ChSlot));
+    CHECK(ok, "the four-note layout read back");
+    ChVoicing prev = {8, {48, 52, 55, 60, 64, 67, 72, 76}}, out[CH_LEAD_MAX];   /* C over three octaves */
+    unsigned n = ch_lead(&prev, 5, type_of(""), CH_LEAD_ALL, out, CH_LEAD_MAX);  /* to F */
+    unsigned all8 = n > 0;
+    for (unsigned a = 0; a < n; a++) {
+        unsigned mask = 0;
+        for (unsigned k = 0; k < out[a].n; k++) mask |= 1u << out[a].note[k] % 12;
+        all8 &= out[a].n == 8 && mask == (1u << 5 | 1u << 9 | 1u << 0);
+    }
+    CHECK(all8, "every voice led: eight notes, F A C (%u answers)", n);
+    if (n) show("C x3 -> F, all", &out[0]);
+    n = ch_lead(&prev, 5, type_of(""), 0, out, CH_LEAD_MAX);
+    CHECK(n && out[0].n <= 4, "the lowest four led: four voices at most (%u)", n ? out[0].n : 0);
+    ChSlot s;
+    ch_slot_clear(&s);
+    s.root = 5; s.mode = CH_MODE_LEAD; s.lead = CH_LEAD_MAX;
+    ch_slot_apply(&s, &prev);
+    CHECK(s.v.n == 8 && s.lead == CH_LEAD_MAX, "a slot's lead 8: every voice (%u notes)", s.v.n);
 }
 
 int main(void) {
@@ -327,6 +371,7 @@ int main(void) {
     test_keyboard();
     test_slots();
     test_file();
+    test_eight();
     printf("  CHORDS FACTORY engine: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

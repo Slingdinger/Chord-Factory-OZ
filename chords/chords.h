@@ -1,13 +1,13 @@
 /* CHORDS FACTORY engine: chord types, voicings and voice leading. Pure C,
- * no firmware: adapter.c drives it from the atelier page. A chord is played
- * by one MIDI trig, so it has at most CH_VOICES notes (stock's NOTE, NOT2,
- * NOT3, NOT4). */
+ * no firmware: adapter.c drives it from the atelier page. A chord has at most
+ * CH_VOICES notes (V0: 8; before, 4, one MIDI trig's NOTE and NOT2-4: a
+ * recorded step still holds the lowest four, CHORDS keeps the rest). */
 #ifndef CHORDS_H
 #define CHORDS_H
 
 #include <stdint.h>
 
-enum { CH_VOICES = 4, CH_SLOTS = 16, CH_BANKS = 16, CH_NAME = 8 };
+enum { CH_VOICES = 8, CH_TRIG_VOICES = 4, CH_SLOTS = 16, CH_BANKS = 16, CH_NAME = 8 };
 enum { CH_NONE = 0xff };        /* an empty voice in a ChVoicing */
 
 /* The notes of one chord, lowest first; n of them (0 = an empty slot). */
@@ -47,7 +47,9 @@ void ch_build(unsigned root, unsigned type, unsigned inversion, unsigned spread,
  * dropped counts its distance to the nearest); a doubled third costs 2,
  * a span over two octaves 1 a semitone more. CH_BASS_ROOT: the lowest note
  * is the root. Returns how many; 0 when prev is empty (ch_build then). */
-enum { CH_LEAD_MAX = 8, CH_BASS_ROOT = 1 };
+/* CH_LEAD_ALL (V0): every voice of prev led, each to a chord tone within a tritone of it, as many
+ * voices as prev has; without it the lowest four are led, as before. */
+enum { CH_LEAD_MAX = 8, CH_BASS_ROOT = 1, CH_LEAD_ALL = 2 };
 unsigned ch_lead(const ChVoicing *prev, unsigned root, unsigned type, unsigned flags,
                  ChVoicing out[], unsigned max);
 unsigned ch_cost(const ChVoicing *prev, const ChVoicing *next);
@@ -75,7 +77,8 @@ unsigned ch_move_voice(ChVoicing *v, unsigned i, int delta);
 
 /* One slot of the atelier: the chord as played (v) and how it was made.
  * BUILT: ch_build(root, type, inv, spread, oct); LEAD: the `lead`-th
- * answer of ch_lead from the slot before (flags: CH_BASS_ROOT); EDIT: the
+ * answer of ch_lead from the slot before (flags: CH_BASS_ROOT; lead 0..7 the
+ * lowest four led, CH_LEAD_MAX..+7 every voice, CH_LEAD_ALL); EDIT: the
  * notes as moved or typed, kept. degree: the scale degree FUNC + F last
  * chose (0..6), or CH_NONE. An empty slot has v.n == 0. */
 enum { CH_MODE_BUILT, CH_MODE_LEAD, CH_MODE_EDIT, CH_MODES };
@@ -91,12 +94,15 @@ void ch_slot_clear(ChSlot *s);      /* empty; C major, CLOSE, octave 4 (48, stoc
  * LEAD answers (the lead index is clamped to them), 0 otherwise. */
 unsigned ch_slot_apply(ChSlot *s, const ChVoicing *prev);
 
-/* chords.work's payload: per bank, per slot, n, the four notes, then the
- * nine parameters in ChSlot's order. */
-enum { CH_SLOT_B = 1 + CH_VOICES + 9, CH_FILE_B = CH_BANKS * CH_SLOTS * CH_SLOT_B };
+/* chords.work's payload: per bank, per slot, n, the eight notes, then the
+ * nine parameters in ChSlot's order. Before V0, four notes (CH_SLOT4_B). */
+enum { CH_SLOT_B = 1 + CH_VOICES + 9, CH_FILE_B = CH_BANKS * CH_SLOTS * CH_SLOT_B,
+       CH_SLOT4_B = 1 + 4 + 9, CH_FILE4_B = CH_BANKS * CH_SLOTS * CH_SLOT4_B };
 void ch_pack(const ChSlot bank[CH_BANKS][CH_SLOTS], uint8_t out[CH_FILE_B]);
-/* Back, each slot checked: n 0..4, notes 0..127, ascending, distinct, every
+/* Back, each slot checked: n 0..8, notes 0..127, ascending, distinct, every
  * parameter in its range; a slot that is not is cleared. */
 void ch_unpack(const uint8_t in[CH_FILE_B], ChSlot bank[CH_BANKS][CH_SLOTS]);
+/* The same from the four-note layout (chords.work and bank files before V0). */
+void ch_unpack4(const uint8_t *in, unsigned slots, ChSlot *out);
 
 #endif

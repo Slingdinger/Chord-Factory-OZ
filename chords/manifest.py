@@ -5,7 +5,8 @@ progression. A chord is built (root, type, inversion, spread, octave), typed
 on the trig keys (FUNC held: a chromatic keyboard), or -- after a slot that
 holds one -- voiced from it: the module offers the voicings that move the
 voices least (common notes kept, no crossing), best first, and any voice can
-then be moved by hand. At most four voices: one MIDI trig's NOTE and NOT2-4.
+then be moved by hand. At most eight notes; a recorded step holds the lowest four (NOTE and
+NOT2-4) and CHORDS keeps the rest with the step.
 The atelier is a page of its own (PAGES: SRC again on MIDI NOTE, after
 any other client's); a held trig key sounds its slot on the track's MIDI channel. The
 slots are saved with the project in chords.work (a STORE client).
@@ -53,7 +54,7 @@ MODULE = Module(
     doc="Chord progressions for a MIDI track: sixteen slots per bank on the trig keys, each chord "
         "built (root, type, inversion, spread, octave), typed on the trig keys (FUNC) or voiced from "
         "the slot before by voice leading (the smoothest first, then the next ones); a voice moved by "
-        "hand (FUNC + A-D); the bass free or the root; the scale's chords from SCALES (FUNC + F). "
+        "hand (the notes row, up to eight notes); the bass free or the root; the scale's chords from SCALES (FUNC + F). "
         "Heard on the track's channel while a trig key is held. Saved in chords.work (a STORE client). "
         "The page: SRC again on MIDI NOTE (a PAGES client). CHORDS is also a MIDI trig mode (FUNC + DOWN): "
         "the trig keys play the slots, green, through stock's CHROMATIC note (the arpeggiator follows); "
@@ -85,6 +86,30 @@ MODULE = Module(
             (0x40051F00, "the trig mode list's next step: the MIDI modes on a MULTI audio track too"),
             (0x40051F70, "the trig mode list's previous step: the MIDI modes on a MULTI audio track too"),
             (0x40058722, "the trig modes' list's row count: four on a MULTI audio track too"))),
+        # R4: STRUM's clock: the sequencer's tick (96 a quarter note), after its step notes.
+        Detour(0x400A1EDA, H("203c00001068"), "ch", "ch_seq_hook",
+               "the sequencer's tick, after its step notes: STRUM's count, the strummed notes due posted",
+               kind="jsr", pad_to=6),
+        # T5: STRUM phase 2: the tick's trig mask, before stock sends the step notes.
+        Detour(0x400A1DF8, H("23c046c78d6c"), "ch", "ch_trig_hook",
+               "the sequencer's tick, its trig mask stored: a recorded strummed chord's notes re-timed",
+               kind="jsr", pad_to=6),
+        # U8: no trig mode box on the main screen in CHORDS (the page and the LEDs show it).
+        Detour(0x40045826, H("4ab9460d16f0"), "ch", "ch_box_gate",
+               "the trig mode box's draw: none while CHORDS is the mode", kind="jsr", pad_to=6),
+        Detour(0x40044932, H("2039460d16f0"), "ch", "ch_box_mode",
+               "the trig mode box's picture refresh: none while CHORDS is the mode", kind="jsr", pad_to=6),
+        Detour(0x4004D95C, H("4ab9460d16f0"), "ch", "ch_box_gate",
+               "the MIDI pages' draw: their whole height while CHORDS is the mode (no box under them)",
+               kind="jsr", pad_to=6),
+        Detour(0x400454D6, H("4ab9460d16f0"), "ch", "ch_box_gate",
+               "a trig mode box refresh: none while CHORDS is the mode", kind="jsr", pad_to=6),
+        Detour(0x40045626, H("2239460d16f0"), "ch", "ch_box_d1",
+               "a trig mode box refresh (the mode in d1): none while CHORDS is the mode", kind="jsr", pad_to=6),
+        # T6: ARP as STRUM's trigger: the arp's step, its note handed to CHORDS.
+        Detour(0x4009FA58, H("2f074ebaa488"), "ch", "ch_arp_hook",
+               "the step sender's arp step (its PC-relative call made here): an arp step strums the held chord",
+               kind="jsr", pad_to=6),
     ),
     pokes=(Poke(0x4005872E, H("7003"), H("7004"), "the MIDI trig modes' list has four rows"),),
     symbol_refs=tuple(SymbolRef(a, MIDI_MODES, "ch", "ch_midimodes", "the MIDI trig modes: 0, 1, 2 (CHORDS), 4")

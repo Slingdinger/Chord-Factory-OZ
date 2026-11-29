@@ -342,6 +342,19 @@ CH_KEYS:
         .long   ch_menu_key, 0, 0, 0, 0
         .word   0, 0
         .endr
+| R6: FUNC keeps stock's press and release; its sub-map (FUNC held) has YES: STRUM's ALL.
+        .byte   0x2d, 0
+        .long   -1, -1, -1, CH_FMAP, 0
+        .word   0, 0
+        .byte   0xff, 0
+        .space  24
+        .balign 4
+CH_FMAP:
+        .long   0, CH_FKEYS, 0, 0, 0
+CH_FKEYS:
+        .byte   0x31, 0
+        .long   ch_menu_fyes, 0, 0, 0, 0
+        .word   0, 0
         .byte   0xff, 0
         .space  24
 CH_ENCS:
@@ -437,14 +450,185 @@ KM_ENCS:
         .byte   0xff, 0
         .long   0, 0, 0, 0, 0
 
+| S10: LEVEL on the page while the cursor is on KEY (adapter.c kl_sync pushes it only then): KEY a
+| semitone a detent. No keys: they reach the page's layer below.
+        .globl  ch_kl_layer
+        .balign 4
+ch_kl_layer:
+        .long   0, KL_KEYS, KL_ENCS, 0, 0, -1, -1
+KL_KEYS:
+        .byte   0xff, 0
+        .space  24
+KL_ENCS:
+        .byte   6, 0
+        .long   ch_key_lvl, 0, 0, 0, 0
+        .byte   0xff, 0
+        .long   0, 0, 0, 0, 0
+
+| R6: STRUM's panel over the page (adapter.c ch_sm_*): UP / DOWN (stock's repeat) pick a row, the
+| encoders (LEVEL too) and LEFT / RIGHT change it, YES and NO shut it; the encoders' pushes are swallowed. The trig keys reach
+| the page (a slot chosen, the panel shows its strum).
+        .globl  ch_sm_layer
+        .balign 4
+ch_sm_layer:
+        .long   0, SM_KEYS, SM_ENCS, 0, 0, -1, -1
+SM_KEYS:
+        .irp    k, 0x33, 0x20
+        .byte   \k, 0
+        .long   ch_sm_ud, 0, ch_sm_ud, 0, 0
+        .word   15, 5
+        .endr
+        .irp    k, 0x31, 0x32
+        .byte   \k, 0
+        .long   ch_sm_close, 0, 0, 0, 0
+        .word   0, 0
+        .endr
+        .irp    k, 0x34, 0x21
+        .byte   \k, 0
+        .long   ch_sm_lr, 0, ch_sm_lr, 0, 0
+        .word   15, 5
+        .endr
+        .irp    k, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d
+        .byte   \k, 0
+        .long   ch_sm_none, 0, 0, 0, 0
+        .word   0, 0
+        .endr
+        .byte   0xff, 0
+        .space  24
+SM_ENCS:
+        .irp    k, 0, 1, 2, 3, 4, 5, 6
+        .byte   \k, 0
+        .long   ch_sm_enc, 0, 0, 0, 0
+        .endr
+        .byte   0xff, 0
+        .long   0, 0, 0, 0, 0
+
+| R6: the sequencer's tick, after its step notes (0x400a1eda, `move.l #4200,%d0`): STRUM's count
+| and the notes due posted (adapter.c ch_seq_tick). An interrupt: every register kept.
+        .globl  ch_seq_hook
+ch_seq_hook:
+        lea     -60(%sp),%sp
+        movem.l %d0-%d7/%a0-%a6,(%sp)
+        jsr     ch_seq_tick
+        movem.l (%sp),%d0-%d7/%a0-%a6
+        lea     60(%sp),%sp
+        move.l  #4200,%d0
+        rts
+
+| V2: EVENTS' edit.copy_pre callback (registered in modules/events/manifest.py): d0 dst, d1 src, d2
+| the length of the memcpy about to run. A C call: d0, d1, a0, a1 are the callee's (EVENTS restores
+| its frame after). (edit.steps, the trig copy and paste, can't be had beside PLOCKS P2, which
+| detours those routines itself.)
+        .globl  ch_edw_copy_pre
+ch_edw_copy_pre:
+        move.l  %d2,-(%sp)
+        move.l  %d1,-(%sp)
+        move.l  %d0,-(%sp)
+        jsr     ch_ed_copy_pre
+        lea     12(%sp),%sp
+        rts
+
+| U8: no trig mode box on the main screen while CHORDS is the mode (the page and the trig LEDs
+| show it). ch_box_gate at 0x40045826 (the box's draw: `tst.l 0x460d16f0`, `beq` after): Z set
+| when no box. ch_box_mode at 0x40044932 (its picture's refresh: `move.l 0x460d16f0,%d0`, `beq`
+| after): d0 the mode, 0 for CHORDS, Z as d0. Every other register kept.
+        .globl  ch_box_gate, ch_box_mode, ch_box_d1
+ch_box_gate:
+        lea     -4(%sp),%sp
+        movem.l %d0,(%sp)
+        bsr.s   ch_box_mode
+        movem.l (%sp),%d0               | movem keeps the flags
+        lea     4(%sp),%sp              | lea too
+        rts
+ch_box_d1:
+        lea     -4(%sp),%sp
+        movem.l %d0,(%sp)
+        bsr.s   ch_box_mode
+        move.l  %d0,%d1                 | Z as d1
+        movem.l (%sp),%d0
+        lea     4(%sp),%sp
+        rts
+ch_box_mode:
+        move.l  0x460d16f0,%d0
+        beq.s   9f
+        moveq   #2,%d0
+        cmp.l   0x460d16f0,%d0
+        bne.s   8f
+        jsr     ch_on
+        beq.s   8f
+        moveq   #0,%d0                  | CHORDS: as no mode
+        rts
+8:      move.l  0x460d16f0,%d0
+9:      rts
+
+| T5: the sequencer's tick, its trig mask stored (0x400a1df8, `move.l %d0,0x46c78d6c`), just before
+| stock sends the step notes (0x4009f794): STRUM's recorded steps (adapter.c ch_seq_trigs). The
+| store is done here; every register kept. A jsr follows the span, so the flags are free.
+        .globl  ch_trig_hook
+ch_trig_hook:
+        move.l  %d0,0x46c78d6c
+        lea     -60(%sp),%sp
+        movem.l %d0-%d7/%a0-%a6,(%sp)
+        move.l  %d0,-(%sp)
+        jsr     ch_seq_trigs
+        addq.l  #4,%sp
+        movem.l (%sp),%d0-%d7/%a0-%a6
+        lea     60(%sp),%sp
+        rts
+
+| T6: the arp's step in stock's step sender (0x4009fa58: `move.l %d7,-(%sp)` / `jsr 0x40099ee4`,
+| after `pea %fp@(-4)`; `addq.l #8,%sp` follows): the step called here, then its note handed to
+| adapter.c ch_arp_step (STRUM driven by the ARP). The stack left as stock's two pushes (the copy
+| of the return), d0 the step's answer, every other register kept.
+        .globl  ch_arp_hook
+ch_arp_hook:
+        move.l  4(%sp),-(%sp)           | fp-4, stock's pea
+        move.l  %d7,-(%sp)              | the track
+        jsr     0x40099ee4
+        addq.l  #8,%sp
+        lea     -60(%sp),%sp
+        movem.l %d0-%d7/%a0-%a6,(%sp)
+        pea     -4(%fp)
+        move.l  %d0,-(%sp)
+        move.l  %d7,-(%sp)
+        jsr     ch_arp_step
+        lea     12(%sp),%sp
+        movem.l (%sp),%d0-%d7/%a0-%a6
+        lea     60(%sp),%sp
+        move.l  (%sp),-(%sp)            | the return twice: stock's addq #8 takes it and fp-4
+        rts
+
+| int32_t ch_rsend(t, len, bytes): a recorded step's strummed note, sent as the sequencer's note-on
+| site sends (MIDI ROUTING's rt_route with that site's return address, so a routed MIDI track plays
+| its audio tracks), else, or when it keeps nothing, the stock sender 0x40010bc8. A weak reference.
+        .weak   rt_route
+        .globl  ch_rsend
+ch_rsend:
+        move.l  #rt_route,%d0
+        beq.s   1f
+        move.l  12(%sp),-(%sp)          | bytes
+        move.l  12(%sp),-(%sp)          | len
+        move.l  12(%sp),-(%sp)          | t
+        pea     0x4009fbb2              | the step note-on site's return
+        movea.l %d0,%a0
+        jsr     (%a0)
+        lea     16(%sp),%sp
+        tst.l   %d0
+        bne.s   2f
+1:      move.l  12(%sp),-(%sp)          | bytes
+        move.l  12(%sp),-(%sp)          | len
+        jsr     0x40010bc8
+        addq.l  #8,%sp
+2:      rts
+
 | The file's buffers, in the image (zero at boot, unlike .bss: TRAPS
 | trap-dram-bss). STORE_CTX: the stock file object and its 4 KB buffer.
         .balign 4
 ch_ctx:         .space  4120
 ch_path:        .space  260
 ch_path2:       .space  260
-ch_fbuf:        .space  3600            | adapter.c WORK_B: CH_FILE_B (ch_pack), then 16 KEYs (R3)
-ch_fsaved:      .space  3600
+ch_fbuf:        .space  14452           | adapter.c WORK_B: the slots (ch_pack), 16 KEYs, STRUM, ALL, global STRUM, ch_cap (T3)
+ch_fsaved:      .space  14452
 
 | uint32_t ch_fsend(len, bytes): the page's MIDI send (the chord heard while a key is held or an edit
 | sounds). With 303 FOLLOW in the remix, through its f3_page_send: a MIDI track that FOLLOWs plays its

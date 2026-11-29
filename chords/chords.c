@@ -170,9 +170,36 @@ static void choose(Search *s, ChVoicing *v, unsigned from, unsigned have) {
     }
 }
 
+/* CH_LEAD_ALL: voice i of prev to any chord tone within a tritone of it, ascending, every pitch
+ * class covered */
+static void choose_all(Search *s, const ChVoicing *prev, ChVoicing *v, unsigned have) {
+    unsigned i = v->n;
+    if (i == prev->n) {
+        if (have == s->need) consider(s, v);
+        return;
+    }
+    int lo = (int)prev->note[i] - 6, hi = (int)prev->note[i] + 6;
+    if (i && lo <= v->note[i - 1]) lo = v->note[i - 1] + 1;
+    if (lo < 0) lo = 0;
+    if (hi > 127) hi = 127;
+    for (int x = lo; x <= hi; x++)
+        if (s->need >> (x % 12) & 1) {
+            v->note[v->n++] = (uint8_t)x;
+            choose_all(s, prev, v, have | 1u << (x % 12));
+            v->n--;
+        }
+}
+
 unsigned ch_lead(const ChVoicing *prev, unsigned root, unsigned type, unsigned flags,
                  ChVoicing out[], unsigned max) {
     if (!prev->n || type >= ch_ntypes || !max) return 0;
+    ChVoicing low;
+    if (!(flags & CH_LEAD_ALL) && prev->n > 4) {   /* the lowest four led */
+        low = *prev;
+        low.n = 4;
+        for (unsigned k = 4; k < CH_VOICES; k++) low.note[k] = CH_NONE;
+        prev = &low;
+    }
     Search s;
     s.prev = prev;
     s.root = root % 12;
@@ -184,7 +211,16 @@ unsigned ch_lead(const ChVoicing *prev, unsigned root, unsigned type, unsigned f
     s.out = out;
     unsigned tn = ch_types[type].n;
     s.voices = prev->n > tn ? prev->n : tn;
-    if (s.voices > CH_VOICES) s.voices = CH_VOICES;
+    if (s.voices > 4) s.voices = 4;
+    if (flags & CH_LEAD_ALL && prev->n >= tn) {
+        ChVoicing v;
+        v.n = 0;
+        for (unsigned k = 0; k < CH_VOICES; k++) v.note[k] = CH_NONE;
+        choose_all(&s, prev, &v, 0);
+        for (unsigned k = 0; k < s.count; k++)
+            for (unsigned j = out[k].n; j < CH_VOICES; j++) out[k].note[j] = CH_NONE;
+        return s.count;
+    }
     int lo = (int)prev->note[0] - 12, hi = (int)prev->note[prev->n - 1] + 12;
     if (lo < 0) lo = 0;
     if (hi > 127) hi = 127;
@@ -286,10 +322,16 @@ unsigned ch_slot_apply(ChSlot *s, const ChVoicing *prev) {
     if (s->mode == CH_MODE_EDIT) return 0;
     if (s->mode == CH_MODE_LEAD && prev && prev->n) {
         ChVoicing out[CH_LEAD_MAX];
-        unsigned n = ch_lead(prev, s->root, s->type, s->flags & CH_BASS_ROOT, out, CH_LEAD_MAX);
+        unsigned all = s->lead >= CH_LEAD_MAX, base = all ? CH_LEAD_MAX : 0;
+        unsigned n = ch_lead(prev, s->root, s->type, (s->flags & CH_BASS_ROOT) | (all ? CH_LEAD_ALL : 0),
+                             out, CH_LEAD_MAX);
+        if (!n && all) {                            /* no all-voice answer: the lowest four's */
+            base = 0;
+            n = ch_lead(prev, s->root, s->type, s->flags & CH_BASS_ROOT, out, CH_LEAD_MAX);
+        }
         if (n) {
-            if (s->lead >= n) s->lead = (uint8_t)(n - 1);
-            s->v = out[s->lead];
+            if (s->lead - base >= n) s->lead = (uint8_t)(base + n - 1);
+            s->v = out[s->lead - base];
             return n;
         }
     }
@@ -311,21 +353,33 @@ void ch_pack(const ChSlot bank[CH_BANKS][CH_SLOTS], uint8_t out[CH_FILE_B]) {
         }
 }
 
+static void unpack_one(const uint8_t *r, ChSlot *s) {
+    const uint8_t *p = r + 1 + CH_VOICES;
+    unsigned ok = r[0] <= CH_VOICES && p[0] < 12 && p[1] < ch_ntypes && p[2] < 4
+               && p[3] < CH_SPREADS && p[4] <= CH_OCT_MAX && p[5] < 2 * CH_LEAD_MAX && p[6] < CH_MODES
+               && (p[7] < 7 || p[7] == CH_NONE) && p[8] <= CH_BASS_ROOT;
+    for (unsigned k = 0; ok && k < r[0]; k++)
+        ok = r[1 + k] <= 127 && (!k || r[1 + k] > r[k]);
+    ch_slot_clear(s);
+    if (!ok) return;
+    s->v.n = r[0];
+    for (unsigned k = 0; k < s->v.n; k++) s->v.note[k] = r[1 + k];
+    s->root = p[0]; s->type = p[1]; s->inv = p[2]; s->spread = p[3]; s->oct = p[4];
+    s->lead = p[5]; s->mode = p[6]; s->degree = p[7]; s->flags = p[8];
+}
+
 void ch_unpack(const uint8_t in[CH_FILE_B], ChSlot bank[CH_BANKS][CH_SLOTS]) {
     for (unsigned b = 0; b < CH_BANKS; b++)
-        for (unsigned i = 0; i < CH_SLOTS; i++) {
-            const uint8_t *r = in + (b * CH_SLOTS + i) * CH_SLOT_B, *p = r + 1 + CH_VOICES;
-            ChSlot *s = &bank[b][i];
-            unsigned ok = r[0] <= CH_VOICES && p[0] < 12 && p[1] < ch_ntypes && p[2] < CH_VOICES
-                       && p[3] < CH_SPREADS && p[4] <= CH_OCT_MAX && p[5] < CH_LEAD_MAX && p[6] < CH_MODES
-                       && (p[7] < 7 || p[7] == CH_NONE) && p[8] <= CH_BASS_ROOT;
-            for (unsigned k = 0; ok && k < r[0]; k++)
-                ok = r[1 + k] <= 127 && (!k || r[1 + k] > r[k]);
-            ch_slot_clear(s);
-            if (!ok) continue;
-            s->v.n = r[0];
-            for (unsigned k = 0; k < s->v.n; k++) s->v.note[k] = r[1 + k];
-            s->root = p[0]; s->type = p[1]; s->inv = p[2]; s->spread = p[3]; s->oct = p[4];
-            s->lead = p[5]; s->mode = p[6]; s->degree = p[7]; s->flags = p[8];
-        }
+        for (unsigned i = 0; i < CH_SLOTS; i++) unpack_one(in + (b * CH_SLOTS + i) * CH_SLOT_B, &bank[b][i]);
+}
+
+void ch_unpack4(const uint8_t *in, unsigned slots, ChSlot *out) {
+    uint8_t one[CH_SLOT_B];
+    for (unsigned i = 0; i < slots; i++) {
+        const uint8_t *r = in + i * CH_SLOT4_B;
+        one[0] = r[0] <= 4 ? r[0] : 0xff;           /* more than four: refused */
+        for (unsigned k = 0; k < CH_VOICES; k++) one[1 + k] = k < 4 ? r[1 + k] : CH_NONE;
+        for (unsigned k = 0; k < 9; k++) one[1 + CH_VOICES + k] = r[5 + k];
+        unpack_one(one, &out[i]);
+    }
 }

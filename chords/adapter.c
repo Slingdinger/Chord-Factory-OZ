@@ -71,6 +71,61 @@ ChSlot   ch_bank[CH_BANKS][CH_SLOTS];
  * play the bank's chords that far off (the slots as they are); saved in chords.work. */
 DATA int8_t ch_key[CH_BANKS];
 static ChVoicing ch_keyed_v;
+/* STRUM (R6): each slot's MODE (0 OFF, 1 UP, 2 DOWN, 3 ALT UP 1 3 2 4, 4 ALT DOWN 4 2 3 1), LEN
+ * (0-127, 96 a bar: stock's note LEN scale, 6 a 1/16) and CRV (0 LIN), and ALL, the global switch;
+ * saved in chords.work and with a bank in FILE's files. A new or empty slot is OFF. */
+/* S9: each bank has a global MODE / LEN / CRV (ch_strum_g); a slot follows it unless its CRV byte
+ * has ST_OWN, when its own three play. A new bank: the global UP over a 1/16, every slot GLOBAL,
+ * ALL off. */
+/* T3: six bytes a setting: MODE, LEN (A: the crossfader's A side), CRV (and ST_OWN), LEN B (the
+ * crossfader's B side), OCT (signed: the chord again 1-3 octaves above, or below when negative), a spare. Before T3,
+ * three (MODE, LEN, CRV): ST3_B. */
+enum { ST_MODE, ST_LEN, ST_CRV, ST_LENB, ST_OCT, ST_RES, ST_B, ST3_B = 3, ST_MODES = 5, ST_CRVS = 5, ST_OCTS = 4, ST_OCT_MAX = 3,
+       ST_BANK_B = CH_SLOTS * ST_B, ST_ALL_B = CH_BANKS * ST_BANK_B, ST_OWN = 0x80, ST_G_B = CH_BANKS * ST_B };
+DATA uint8_t ch_strum[CH_BANKS][CH_SLOTS][ST_B];
+DATA uint8_t ch_strum_g[CH_BANKS][ST_B];
+DATA uint8_t ch_strum_all;
+
+static void strum_clean(uint8_t *st) {
+    if (st[ST_MODE] >= ST_MODES || st[ST_LEN] > 127 || st[ST_LENB] > 127 || (st[ST_CRV] & ~ST_OWN) >= ST_CRVS
+        || (int8_t)st[ST_OCT] < -ST_OCT_MAX || (int8_t)st[ST_OCT] > ST_OCT_MAX || st[ST_RES])
+        for (unsigned i = 0; i < ST_B; i++) st[i] = 0;
+}
+
+static void strum_g_fresh(uint8_t *g) {
+    g[ST_MODE] = 1; g[ST_LEN] = g[ST_LENB] = 24; g[ST_CRV] = g[ST_OCT] = g[ST_RES] = 0;
+}
+
+/* S10: LEN counts the sequencer's ticks (384 a bar); before, 4 ticks a step (96 a bar) */
+static uint8_t len_old(uint8_t v) { return (uint8_t)(v > 31 ? 127 : v * 4); }
+static void strum_len_old(uint8_t *st) { st[ST_LEN] = len_old(st[ST_LEN]); st[ST_LENB] = len_old(st[ST_LENB]); }
+
+/* T5: a recorded strummed chord's step (phase 2): bank, pattern, track, step; the step's NOTE and
+ * NOT2-4 as recorded (playback matches the trig's notes against them); MODE, LEN, LEN B, and CRV
+ * with OCT (CRV | OCT << 4). Bank 0xff: free. */
+enum { CAP_N = 512, CAP_B = 16, CAP_B6 = 12, CAP_BANK = 0, CAP_PAT, CAP_TRK, CAP_STEP, CAP_NOTES, CAP_ST = 8,
+       CAP_X = 12 /* V0: the chord's notes 5-8 (0xff none), the step holding 1-4 */ };
+DATA uint8_t ch_cap[CAP_N][CAP_B];
+DATA uint16_t ch_cap_next;
+
+/* U0: OCT is signed, -3..+3 (below, above); before, 0-3 the strum's way (down for DOWN, ALT DOWN) */
+static void strum_oct_old(uint8_t *st) {
+    if (st[ST_OCT] && (st[ST_MODE] == 2 || st[ST_MODE] == 4)) st[ST_OCT] = (uint8_t)-(int8_t)st[ST_OCT];
+}
+
+/* a setting of three bytes (before T3) into six: LEN B as LEN, OCT 0 */
+static void strum_from3(uint8_t *d, const uint8_t *s3) {
+    d[ST_MODE] = s3[0]; d[ST_LEN] = d[ST_LENB] = s3[1]; d[ST_CRV] = s3[2]; d[ST_OCT] = d[ST_RES] = 0;
+}
+
+/* the strum a slot plays: its own (OWN) or its bank's global */
+static const uint8_t *strum_of(unsigned b, unsigned slot) {
+    const uint8_t *st = ch_strum[b][slot];
+    return st[ST_CRV] & ST_OWN ? st : ch_strum_g[b];
+}
+
+/* a slot strummed before S9 (MODE set) keeps its own */
+static void strum_own_old(uint8_t *st) { if (st[ST_MODE]) st[ST_CRV] |= ST_OWN; }
 
 /* v moved k semitones, into ch_keyed_v; a note past 0..127 is left out */
 static const ChVoicing *keyed(const ChVoicing *v, int k) {
@@ -99,7 +154,7 @@ static void ready(void) {
 /* ---- what sounds: the notes on, their channel, the ticks left ---- */
 
 DATA uint8_t ch_on_n, ch_on_ch, ch_on_held;
-DATA uint8_t ch_on_note[CH_VOICES];
+DATA uint8_t ch_on_note[CH_VOICES * 4];
 DATA uint16_t ch_on_left;
 uint8_t ch_msg[4];
 
@@ -110,7 +165,126 @@ static void send(uint8_t status, uint8_t a, uint8_t b) {
     ch_fsend(3, ch_msg);   /* hooks.s: the stock sender, or 303 FOLLOW's (OctaZach 202) */
 }
 
+/* ---- R6: STRUM's scheduler ----
+ * A strummed chord's first note sounds at once; the others wait here. The sequencer's tick
+ * (hooks.s ch_seq_hook at 0x400a1eda: 96 a quarter note) counts ch_ticks and, when a note is
+ * due, posts it to the sys task (event 43 calls fn(arg) there, the task that handles the keys);
+ * ch_strum_fire sounds it there, as the trig keys' notes. When the tick stops (the page tick sees
+ * ch_ticks still), the page tick sounds what waits, one a display tick. */
+enum { SQ_N = 48, SQ_REC = 24, SYS_CALL = 43 };
+/* raw: 0 a trig key's note, 1 the page's audition, 2 a recorded step's (T5: sounded in the tick),
+ * 3 a trig key's note-off (T5: the key let go before its strum ended), 4 a trig key's note still to
+ * sound after its key was let go (pad: how long it sounds, the ticks the key was held) */
+typedef struct { uint8_t on, posted, raw, key, t, note, vel, pad; uint32_t due; } StrumNote;
+DATA StrumNote ch_sq[SQ_N];
+DATA volatile uint32_t ch_ticks;
+DATA uint32_t ch_ticks_seen;
+DATA uint8_t ch_tick_idle;
+void ch_strum_fire(uint32_t i);
+
+/* The sequencer's tick (an interrupt, level 3): the count, a recorded step's notes sounded, the sys task woken for the rest. */
+static void seq_fire(StrumNote *e);
+static void seq_watch(void);
+/* U4: one wake-up of the sys task at a time (ch_kick), which sounds every note then due
+ * (ch_strum_run); posted again when 16 ticks pass unanswered. Before, a post a note: on the unit,
+ * while recording, posts went unanswered (a note 1.5 s late, one 21 s), notes missing or late. */
+DATA volatile uint8_t ch_kick;
+DATA uint32_t ch_kick_at;
+DATA uint8_t ch_kick_rec[SQ_REC];
+void ch_strum_run(uint32_t arg);
+
+void ch_seq_tick(void) {
+    uint32_t now = ++ch_ticks;
+    seq_watch();
+    unsigned due = 0;
+    for (unsigned i = 0; i < SQ_N; i++) {
+        StrumNote *e = &ch_sq[i];
+        if (!e->on || (int32_t)(now - e->due) < 0) continue;
+        if (e->raw == 2) { e->on = 0; seq_fire(e); continue; }
+        due = 1;
+    }
+    if (!due || (ch_kick && now - ch_kick_at < 16)) return;
+    ch_kick = 1;
+    ch_kick_at = now;
+    uint8_t *r = ch_kick_rec;
+    uint32_t fn = (uint32_t)(uintptr_t)ch_strum_run;
+    r[0] = SYS_CALL; r[1] = 0;
+    r[2] = (uint8_t)(fn >> 24); r[3] = (uint8_t)(fn >> 16); r[4] = (uint8_t)(fn >> 8); r[5] = (uint8_t)fn;
+    for (unsigned k = 6; k < SQ_REC; k++) r[k] = 0;
+    FN(POST, uint32_t, const uint8_t *)(SYS_QUEUE, r);
+}
+
+/* a note to sound later; 0 no room (sound it now) */
+static unsigned sq_add(unsigned raw, unsigned key, unsigned t, unsigned note, unsigned vel, uint32_t due) {
+    for (unsigned i = 0; i < SQ_N; i++) {
+        StrumNote *e = &ch_sq[i];
+        if (e->on) continue;
+        e->posted = 0; e->raw = (uint8_t)raw; e->key = (uint8_t)key; e->t = (uint8_t)t;
+        e->note = (uint8_t)note; e->vel = (uint8_t)vel; e->due = due;
+        e->on = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* T3: a strummed chord's notes in the order they sound, the chord again |OCT| octaves above (OCT > 0) or below (OCT < 0)
+ * (a note past 0..127 or already in the list left out), and
+ * each one's tick from the first, by LEN (the crossfader between LEN and LEN B) and CRV: LIN even
+ * gaps, EXP gaps shrinking (speeding up), LOG growing, RND even gaps a little off, SWING every other
+ * gap twice as long. 0: not strummed (the chord as it is, all at once). */
+enum { ST_NOTES = CH_VOICES * ST_OCTS, XFADER = 0x460d16c8u };
+DATA uint32_t ch_rnd = 0x2545f491u;
+
+static unsigned strum_len(const uint8_t *st) {
+    unsigned xf = U32(XFADER) & 127;
+    int a = st[ST_LEN], b = st[ST_LENB];
+    return (unsigned)(a + (b - a) * (int)xf / 127);
+}
+
+static unsigned strum_plan(const uint8_t *st, const ChVoicing *v, uint8_t *notes, uint8_t *due) {
+    static const uint8_t alt[CH_VOICES] = {0, 2, 1, 3, 4, 6, 5, 7};
+    unsigned n = v->n, len = st ? strum_len(st) : 0;
+    if (!st || !ch_strum_all || !st[ST_MODE] || n < 1 || (n < 2 && !st[ST_OCT])) return 0;
+    uint8_t o[CH_VOICES];
+    unsigned m = 0;
+    for (unsigned i = 0; i < CH_VOICES; i++) {
+        unsigned x = st[ST_MODE] <= 2 ? i : alt[i];
+        if (x < n) o[m++] = (uint8_t)x;
+    }
+    unsigned down = st[ST_MODE] == 2 || st[ST_MODE] == 4;
+    if (down) for (unsigned i = 0; i < n / 2; i++) { uint8_t x = o[i]; o[i] = o[n - 1 - i]; o[n - 1 - i] = x; }
+    unsigned c = 0;
+    int oct = (int8_t)st[ST_OCT], octs = oct < 0 ? -oct : oct;
+    for (int k = 0; k <= octs; k++)
+        for (unsigned i = 0; i < n; i++) {
+            int note = v->note[o[i]] + (oct < 0 ? -12 : 12) * k;
+            unsigned dup = note < 0 || note > 127;
+            for (unsigned q = 0; q < c && !dup; q++) dup = notes[q] == note;
+            if (!dup) notes[c++] = (uint8_t)note;
+        }
+    if (c < 2) return 0;
+    unsigned crv = st[ST_CRV] & ~ST_OWN, g = c - 1, w = 0;
+    for (unsigned j = 0; j < c; j++) {
+        unsigned t;
+        if (crv == 1) t = len - len * (g - j) * (g - j) / (g * g);         /* EXP: speeds up */
+        else if (crv == 2) t = len * j * j / (g * g);                       /* LOG: slows down */
+        else if (crv == 4) {                                                /* SWING: 2 1 2 1 ... */
+            unsigned tot = g + (g + 1) / 2;
+            t = len * w / tot;
+            w += (j % 2) ? 1 : 2;
+        } else t = len * j / g;
+        if (crv == 3 && j && j < g) {                                       /* RND: +-a third of a gap */
+            ch_rnd = ch_rnd * 1103515245u + 12345u;
+            int span = (int)(len / g / 3), r = span ? (int)((ch_rnd >> 16) % (unsigned)(2 * span + 1)) - span : 0;
+            t = (unsigned)((int)t + r);
+        }
+        due[j] = (uint8_t)(t > 255 ? 255 : t);
+    }
+    return c;
+}
+
 static void silence(void) {
+    for (unsigned i = 0; i < SQ_N; i++) if (ch_sq[i].raw == 1) ch_sq[i].on = 0;   /* the audition's strum */
     for (unsigned k = 0; k < ch_on_n; k++) send((uint8_t)(0x80 | ch_on_ch), ch_on_note[k], 0);
     ch_on_n = 0;
     ch_on_held = 0;
@@ -119,19 +293,24 @@ static void silence(void) {
 
 /* The chord on the UI track's channel: held (until the key is let go) or
  * for HOLD_TICKS. */
-static void sound(const ChVoicing *v, unsigned held);
-/* the page's audition: the slot in the page's bank's KEY */
+static void sound_st(const ChVoicing *v, unsigned held, const uint8_t *st);
+static void sound(const ChVoicing *v, unsigned held) { sound_st(v, held, 0); }
+/* the page's audition: the slot in the page's bank's KEY, strummed as the slot's STRUM */
 static void hear(const ChVoicing *v, unsigned held);
-static void sound(const ChVoicing *v, unsigned held) {
+static void sound_st(const ChVoicing *v, unsigned held, const uint8_t *st) {
     silence();
     int32_t ch = ch_channel(U8(UI_TRACK) & 7);
     if (ch <= 0 || !v->n) return;
     ch_on_ch = (uint8_t)((ch - 1) & 15);
-    for (unsigned k = 0; k < v->n; k++) {
-        ch_on_note[k] = v->note[k];
-        send((uint8_t)(0x90 | ch_on_ch), v->note[k], VELOCITY);
+    uint8_t nt[ST_NOTES], due[ST_NOTES];
+    unsigned sn = strum_plan(st, v, nt, due), c = sn ? sn : v->n;
+    ch_on_n = 0;
+    for (unsigned j = 0; j < c; j++) {
+        unsigned note = sn ? nt[j] : v->note[j];
+        if (sn && due[j] && sq_add(1, 0, 0, note, VELOCITY, ch_ticks + due[j])) continue;
+        ch_on_note[ch_on_n++] = (uint8_t)note;
+        send((uint8_t)(0x90 | ch_on_ch), (uint8_t)note, VELOCITY);
     }
-    ch_on_n = v->n;
     ch_on_held = (uint8_t)held;
     ch_on_left = held ? 0 : HOLD_TICKS;
 }
@@ -145,9 +324,11 @@ static void sound(const ChVoicing *v, unsigned held) {
  * whatever the slot became since. ---- */
 
 DATA uint8_t ch_held_n[CH_SLOTS], ch_held_t[CH_SLOTS];
-DATA uint8_t ch_held[CH_SLOTS][CH_VOICES];
+DATA uint8_t ch_held[CH_SLOTS][CH_VOICES * 4];
 DATA uint8_t ch_current[8];     /* the slot each MIDI track last played + 1, 0 none (TURING, later) */
 DATA uint32_t ch_held_at[CH_SLOTS];
+DATA uint32_t ch_held_tick[CH_SLOTS];                   /* T5: ch_ticks at the press */
+DATA uint32_t ch_held_on[CH_SLOTS][CH_VOICES * 4];      /* T5: ch_ticks each note started */
 
 /* The note events stock's 0x4009e9a8 posts, one record each: {0x46 on /
  * 0x4a off, 8, note, velocity, time, length}. Posted from its one static
@@ -174,33 +355,428 @@ static void post(unsigned code, unsigned note, unsigned vel, uint32_t length) {
  * newest again (last-pressed priority, as a mono synth's keys). Two chords
  * sounding at once shared pitches: the first one's release turned off notes
  * the second still held (the choke, 16 Nov 2026). */
+/* ---- T5: STRUM phase 2 -- recorded steps strum on playback ----
+ * Recording: a chord recorded live (or placed by TRIG + UP) keeps the strum it was played with, in
+ * ch_cap, keyed by its step: live, the sys task records the four notes (0x40041bc4, from chord_on's
+ * 0x46 posts) and leaves each note's step at REC_WHERE + note * 4 ({bank, pattern, track, step});
+ * ch_cap_rec, posted after them, reads it there and checks the step's NOTE. A chord recorded with
+ * strum off clears its step's record.
+ * Playback: the sequencer's tick (hooks.s ch_trig_hook at 0x400a1df8, before stock's note sender
+ * 0x4009f794) finds a new trig's record by its notes (the trig's snapshot NOTE and NOT2-4, on the
+ * playing pattern and track), leaves stock only the first note to play, and the tick (ch_seq_tick)
+ * sounds the rest when due, moved as stock moved the first (TRNSP), through MIDI ROUTING. They end
+ * when stock ends the first (LEN, the next trig, a stop): seq_watch. */
+enum { LIVE_REC = 0x460d172au, REC_WHERE = 0x46c7d4ccu, PLAY_BANK = 0x800065bdu, PLAY_PTN = 0x800065beu,
+       SNAP = 0x46c76fe0u, VOICE0_ST = 0x46c77a19u, VOICE0_NOTE = 0x46c77a1au, OWNER = 0x46c78152u,
+       BANK0 = 0x400e21e0u, BANK_SZ = 0x9b340u, LEN_LEFT = 0x46c7a7f0u /* long a track: its LEN's ticks left */ };
+int32_t ch_rsend(unsigned t, uint32_t len, const uint8_t *bytes);     /* hooks.s: MIDI ROUTING's, else stock */
+
+static volatile uint8_t *locks_at(unsigned b, unsigned p, unsigned t, unsigned step) {
+    return (volatile uint8_t *)(uintptr_t)(BANK0 + b * BANK_SZ + p * 0x8ed8u + 0x48d0u + t * 0x8b0u + 0x30u
+                                           + step * 32u);
+}
+
+/* the step's record kept (st: the strum) or cleared (st 0); the notes from the step's locks */
+static void cap_step(unsigned b, unsigned p, unsigned t, unsigned step, const uint8_t *st, const ChVoicing *v) {
+    unsigned extra = v && v->n > CH_TRIG_VOICES;
+    if (b >= CH_BANKS || p >= 16 || t >= 8 || step >= 64) return;
+    int at = -1, free_at = -1;
+    for (unsigned i = 0; i < CAP_N; i++) {
+        uint8_t *c = ch_cap[i];
+        if (c[CAP_BANK] == 0xff) { if (free_at < 0) free_at = (int)i; continue; }
+        if (c[CAP_BANK] == b && c[CAP_PAT] == p && c[CAP_TRK] == t && c[CAP_STEP] == step) { at = (int)i; break; }
+    }
+    if (!st && !extra) { if (at >= 0) ch_cap[at][CAP_BANK] = 0xff; return; }
+    if (at < 0) at = free_at;
+    if (at < 0) { at = ch_cap_next; ch_cap_next = (uint16_t)((ch_cap_next + 1) % CAP_N); }  /* full: the oldest */
+    uint8_t *c = ch_cap[at];
+    volatile uint8_t *l = locks_at(b, p, t, step);
+    c[CAP_BANK] = (uint8_t)b; c[CAP_PAT] = (uint8_t)p; c[CAP_TRK] = (uint8_t)t; c[CAP_STEP] = (uint8_t)step;
+    c[CAP_NOTES] = l[0]; c[CAP_NOTES + 1] = l[3]; c[CAP_NOTES + 2] = l[4]; c[CAP_NOTES + 3] = l[5];
+    static const uint8_t none[ST_B];
+    if (!st) st = none;                         /* not strummed: notes 5-8 only */
+    c[CAP_ST] = st[ST_MODE]; c[CAP_ST + 1] = st[ST_LEN]; c[CAP_ST + 2] = st[ST_LENB];
+    c[CAP_ST + 3] = (uint8_t)((st[ST_CRV] & ~ST_OWN) | (st[ST_OCT] & 15) << 4);   /* OCT a signed nibble */
+    for (unsigned k = 0; k < 4; k++)
+        c[CAP_X + k] = extra && CH_TRIG_VOICES + k < v->n ? v->note[CH_TRIG_VOICES + k] : 0xff;
+}
+
+/* live recording: what ch_cap_rec takes after the sys task has recorded the chord */
+enum { CP_N = 4 };
+typedef struct { uint8_t note, on, st[ST_B]; ChVoicing v; } CapPend;
+DATA CapPend ch_cpend[CP_N];
+DATA uint8_t ch_cpend_next;
+DATA uint8_t ch_cp_rec[CP_N][SQ_REC];
+void ch_cap_rec(uint32_t i);
+
+static void cap_post(const ChVoicing *v, const uint8_t *st) {
+    unsigned note0 = v->note[0];
+    unsigned i = ch_cpend_next;
+    ch_cpend_next = (uint8_t)((i + 1) % CP_N);
+    CapPend *c = &ch_cpend[i];
+    c->note = (uint8_t)note0;
+    c->on = st != 0;
+    for (unsigned k = 0; k < ST_B; k++) c->st[k] = st ? st[k] : 0;
+    c->v = *v;
+    uint8_t *r = ch_cp_rec[i];
+    uint32_t fn = (uint32_t)(uintptr_t)ch_cap_rec;
+    r[0] = SYS_CALL; r[1] = 0;
+    r[2] = (uint8_t)(fn >> 24); r[3] = (uint8_t)(fn >> 16); r[4] = (uint8_t)(fn >> 8); r[5] = (uint8_t)fn;
+    r[6] = r[7] = r[8] = 0; r[9] = (uint8_t)i;
+    for (unsigned k = 10; k < SQ_REC; k++) r[k] = 0;
+    FN(POST, uint32_t, const uint8_t *)(SYS_QUEUE, r);
+}
+
+void ch_cap_rec(uint32_t i) {
+    if (i >= CP_N) return;
+    const CapPend *c = &ch_cpend[i];
+    const volatile uint8_t *w = (const volatile uint8_t *)(uintptr_t)(REC_WHERE + c->note * 4u);
+    unsigned b = w[0], p = w[1], t = w[2], step = w[3];
+    if (b >= CH_BANKS || p >= 16 || t >= 8 || step >= 64 || locks_at(b, p, t, step)[0] != c->note) return;
+    cap_step(b, p, t, step, c->on ? c->st : 0, &c->v);
+}
+
+/* ---- V2: the step records follow stock's copies (EVENTS edit.copy_pre and edit.steps) ----
+ * A pattern or a MIDI track copied by memcpy between the banks' RAM, the clipboard (CLIP) and the
+ * undo buffer (UNDO) takes its records along: the clipboard's and the undo buffer's are kept under
+ * banks CAP_CLIP and CAP_UNDO (pattern 0, never played, not saved). A trig copy and paste (trigs
+ * held, REC / STOP) does not: EVENTS' edit.steps can't be had beside PLOCKS P2. */
+enum { CLIP = 0x460c8122u, UNDO = 0x460bf218u, PTN_B = 0x8ed8u, MTRK0 = 0x48d0u, MTRK_B = 0x8b0u,
+       CAP_CLIP = 16, CAP_UNDO = 17 };
+
+/* an address memcpy copies len bytes from or to: its bank (or CAP_CLIP / CAP_UNDO), pattern and
+ * MIDI track (0xff: a whole pattern); 0 none of ours */
+static unsigned cap_loc(uint32_t a, uint32_t len, unsigned *b, unsigned *p, unsigned *t) {
+    uint32_t off;
+    *p = 0;
+    if (a - CLIP < 8 * PTN_B) { *b = CAP_CLIP; off = a - CLIP; }
+    else if (a - UNDO < 8 * PTN_B && a < CLIP) { *b = CAP_UNDO; off = a - UNDO; }
+    else if (a - BANK0 < 16 * BANK_SZ) {
+        *b = (a - BANK0) / BANK_SZ;
+        off = (a - BANK0) % BANK_SZ;
+        *p = off / PTN_B;
+        if (*p >= 16) return 0;
+        off %= PTN_B;
+    } else return 0;
+    if (len == PTN_B) { *t = 0xff; return off == 0; }
+    if (len != MTRK_B) return 0;
+    if (off >= MTRK0 && (off - MTRK0) % MTRK_B == 0 && (off - MTRK0) / MTRK_B < 8) { *t = (off - MTRK0) / MTRK_B; return 1; }
+    if (*b >= CAP_CLIP && off % MTRK_B == 0 && off / MTRK_B < 8) { *t = off / MTRK_B; return 1; }
+    return 0;
+}
+
+static void copy_bytes(void *dst, const void *src, uint32_t n);
+static uint8_t *cap_free(void) {
+    for (unsigned i = 0; i < CAP_N; i++) if (ch_cap[i][CAP_BANK] == 0xff) return ch_cap[i];
+    uint8_t *c = ch_cap[ch_cap_next];
+    ch_cap_next = (uint16_t)((ch_cap_next + 1) % CAP_N);
+    return c;
+}
+
+/* every record of (b, p, t or every track) copied to (b2, p2, t2): the destination's own cleared first */
+static void cap_copy(unsigned b, unsigned p, unsigned t, unsigned b2, unsigned p2, unsigned t2) {
+    if (b == b2 && p == p2 && t == t2) return;
+    for (unsigned i = 0; i < CAP_N; i++) {
+        uint8_t *c = ch_cap[i];
+        if (c[CAP_BANK] == b2 && c[CAP_PAT] == p2 && (t2 == 0xff || c[CAP_TRK] == t2)) c[CAP_BANK] = 0xff;
+    }
+    for (unsigned i = 0; i < CAP_N; i++) {
+        const uint8_t *c = ch_cap[i];
+        if (c[CAP_BANK] != b || c[CAP_PAT] != p || (t != 0xff && c[CAP_TRK] != t)) continue;
+        uint8_t *d = cap_free();
+        copy_bytes(d, c, CAP_B);
+        d[CAP_BANK] = (uint8_t)b2;
+        d[CAP_PAT] = (uint8_t)p2;
+        if (t2 != 0xff) d[CAP_TRK] = (uint8_t)t2;
+    }
+}
+
+/* EVENTS edit.copy_pre: memcpy(dst, src, len) about to run */
+void ch_ed_copy_pre(uint32_t dst, uint32_t src, uint32_t len) {
+    unsigned b, p, t, b2, p2, t2;
+    if (!cap_loc(src, len, &b, &p, &t) || !cap_loc(dst, len, &b2, &p2, &t2)) return;
+    cap_copy(b, p, t, b2, p2, t2);
+}
+
+/* the record a trig's snapshot matches: its notes, on the playing pattern and track; 0 none */
+static const uint8_t *cap_match(unsigned t, const volatile uint8_t *sn) {
+    unsigned b = U8(PLAY_BANK), p = U8(PLAY_PTN);
+    for (unsigned i = 0; i < CAP_N; i++) {
+        const uint8_t *c = ch_cap[i];
+        if (c[CAP_BANK] != b || c[CAP_PAT] != p || c[CAP_TRK] != t || c[CAP_NOTES] != sn[0]) continue;
+        unsigned ok = 1;
+        for (unsigned k = 1; k < 4 && ok; k++) {
+            unsigned x = c[CAP_NOTES + k], y = sn[2 + k];
+            ok = x == y || ((x == 0xff || x == 64) && (y == 0xff || y == 64));
+        }
+        if (ok) return c;
+    }
+    return 0;
+}
+
+/* the step notes sounding, per track, and the first note as the strum planned it (raw, before stock
+ * moved it) */
+DATA uint8_t ch_sqon[8][ST_NOTES], ch_sqon_n[8], ch_sqon_ch[8], ch_sq_raw0[8], ch_sq_ext[8];
+DATA uint8_t ch_smsg[4];
+
+static void seq_off(unsigned t) {
+    for (unsigned i = 0; i < SQ_N; i++) if (ch_sq[i].raw == 2 && ch_sq[i].t == t) ch_sq[i].on = 0;
+    for (unsigned k = 0; k < ch_sqon_n[t]; k++) {
+        ch_smsg[0] = (uint8_t)(0x80 | ch_sqon_ch[t]); ch_smsg[1] = ch_sqon[t][k]; ch_smsg[2] = 0;
+        ch_rsend(t, 3, ch_smsg);
+    }
+    ch_sqon_n[t] = 0;
+}
+
+/* stock's first note no longer sounding (LEN, a stop, a mute): the rest end with it */
+static void seq_watch(void) {
+    for (unsigned t = 0; t < 8; t++) {
+        if (ch_sq_ext[t]) {
+            int32_t left = (int32_t)U32(LEN_LEFT + t * 4u);
+            if (left > 0) U32(LEN_LEFT + t * 4u) = (uint32_t)left + ch_sq_ext[t];
+            ch_sq_ext[t] = 0;
+        }
+        unsigned busy = ch_sqon_n[t];
+        for (unsigned i = 0; i < SQ_N && !busy; i++) busy = ch_sq[i].on && ch_sq[i].raw == 2 && ch_sq[i].t == t;
+        if (busy && U32(VOICE0_NOTE + t * 32u) == 0xffffffffu) seq_off(t);
+    }
+}
+
+static void seq_fire(StrumNote *e) {
+    unsigned t = e->t;
+    uint32_t sent0 = U32(VOICE0_NOTE + t * 32u);
+    if (sent0 > 127 || ch_sqon_n[t] >= ST_NOTES) return;
+    int note = (int)sent0 - ch_sq_raw0[t] + e->note;
+    if (note < 0 || note > 127) return;
+    unsigned ch = U8(VOICE0_ST + t * 32u) & 15u;
+    if (U8(OWNER + ch * 128u + (unsigned)note) != 0xff) return;          /* stock's already */
+    for (unsigned k = 0; k < ch_sqon_n[t]; k++) if (ch_sqon[t][k] == note) return;
+    ch_sqon[t][ch_sqon_n[t]++] = (uint8_t)note;
+    ch_sqon_ch[t] = (uint8_t)ch;
+    ch_smsg[0] = (uint8_t)(0x90 | ch); ch_smsg[1] = (uint8_t)note; ch_smsg[2] = e->vel ? e->vel : 100;
+    ch_rsend(t, 3, ch_smsg);
+}
+
+/* the tick's trig mask (bit t a new trig on MIDI track t, bit 8 + t its LEN ended), before stock
+ * sends: an interrupt */
+void ch_seq_trigs(uint32_t mask) {
+    for (unsigned t = 0; t < 8; t++) if ((mask >> t | mask >> (8 + t)) & 1) { seq_off(t); ch_sq_ext[t] = 0; }
+    for (unsigned t = 0; t < 8; t++) {
+        if (!(mask >> t & 1)) continue;
+        volatile uint8_t *sn = (volatile uint8_t *)(uintptr_t)(SNAP + t * 32u);
+        const uint8_t *c = cap_match(t, sn);
+        if (!c) continue;
+        ChVoicing v;
+        v.n = 0;
+        v.note[v.n++] = sn[0];
+        for (unsigned k = 3; k < 6; k++) {
+            int x = sn[k], n = (int)sn[0] + x - 64;
+            if (x != 64 && x != 0xff && n >= 0 && n <= 127) v.note[v.n++] = (uint8_t)n;
+        }
+        unsigned xn = 0;                                        /* V0: the notes past the step's four */
+        for (unsigned k = 0; k < 4 && v.n < CH_VOICES; k++)
+            if (c[CAP_X + k] <= 127) { v.note[v.n++] = c[CAP_X + k]; xn++; }
+        for (unsigned i = 1; i < v.n; i++)                      /* pitch order, the lowest first */
+            for (unsigned j = i; j && v.note[j] < v.note[j - 1]; j--) {
+                uint8_t x = v.note[j]; v.note[j] = v.note[j - 1]; v.note[j - 1] = x;
+            }
+        uint8_t st[ST_B] = {c[CAP_ST], c[CAP_ST + 1], (uint8_t)(c[CAP_ST + 3] & 15), c[CAP_ST + 2],
+                            (uint8_t)((c[CAP_ST + 3] >> 4) >= 8 ? (c[CAP_ST + 3] >> 4) - 16 : c[CAP_ST + 3] >> 4), 0};
+        strum_clean(st);
+        uint8_t nt[ST_NOTES], due[ST_NOTES];
+        unsigned n = strum_plan(st, &v, nt, due);
+        if (!n) {                               /* not strummed: stock sends the four, the rest with them */
+            ch_sq_raw0[t] = sn[0];
+            for (unsigned k = 0; k < xn; k++) sq_add(2, 0, t, c[CAP_X + k], sn[1], ch_ticks);
+            continue;
+        }
+        /* U1: NOT2-4 such that stock's voices 2-4 (NOTE + NOTx - 64, a byte) are 0xff, which it
+         * skips: stock sends the first note alone, and SCALES still sees a chord (NOT2-4 not 64) and
+         * plays it as written. With NOT2-4 64 SCALES snapped the first note to the scale, and the
+         * rest followed it: an out-of-scale chord (KEY) came out another chord. */
+        sn[0] = nt[0];
+        sn[3] = sn[4] = sn[5] = (uint8_t)(63 - nt[0]);
+        ch_sq_raw0[t] = nt[0];
+        ch_sq_ext[t] = due[n - 1];      /* the step's LEN, once stock has set it, longer by the strum */
+        for (unsigned j = 1; j < n; j++) sq_add(2, 0, t, nt[j], sn[1], ch_ticks + due[j]);
+    }
+}
+
+/* ---- T6: ARP as STRUM's trigger ----
+ * A strummed chord key on a track whose ARP is on gives the arpeggiator one key, the chord's lowest
+ * note; each step the arp plays strums the whole chord instead, moved by the arp's note's distance
+ * from that key (RNGE: octaves). ch_arp_hook (hooks.s, at 0x4009fa58 in stock's step sender) runs
+ * the arp's step 0x40099ee4 and hands its note here: the strum's first note goes back in its place,
+ * for stock to send, the rest wait in the tick's scheduler (as a recorded step's, raw 2), and they
+ * end when stock ends the step's (the next step, N.LEN). */
+DATA uint8_t ch_arp_slot[8], ch_arp_key[8], ch_arp_vel[8], ch_arp_st[8][ST_B];
+DATA ChVoicing ch_arp_v[8];
+
+static unsigned arp_on(unsigned t) {
+    unsigned part = U32(BANK_RAM) + 6322u * (U8(UI_PART) & 3u);
+    return U8(part + 0x8f170u + 36u * (t & 7u)) != 0;
+}
+
+/* the arp's step on track t (an interrupt): played, its notes in buf (the first one, 0xff after) */
+void ch_arp_step(uint32_t t, uint32_t played, uint8_t *buf) {
+    if (!played || t >= 8 || !ch_arp_slot[t] || !ch_strum_all || buf[0] > 127) return;
+    int off = (int)buf[0] - ch_arp_key[t];
+    ChVoicing v;
+    v.n = 0;
+    for (unsigned k = 0; k < ch_arp_v[t].n; k++) {
+        int n = ch_arp_v[t].note[k] + off;
+        if (n >= 0 && n <= 127) v.note[v.n++] = (uint8_t)n;
+    }
+    if (!v.n) return;
+    uint8_t nt[ST_NOTES], due[ST_NOTES];
+    unsigned n = strum_plan(ch_arp_st[t], &v, nt, due);
+    for (unsigned k = 1; k < 4; k++) buf[k] = 0xff;
+    if (!n) {                                   /* not strummed: the chord at once, as stock sends four */
+        for (unsigned k = 0; k < v.n && k < 4; k++) buf[k] = v.note[k];
+        return;
+    }
+    buf[0] = nt[0];
+    ch_sq_raw0[t] = nt[0];
+    /* U1: SCALES snaps a step's notes to the scale unless its NOT2-4 (the snapshot, read at the
+     * send) say chord: the strum's first note plays as written, the rest move with it */
+    volatile uint8_t *sn = (volatile uint8_t *)(uintptr_t)(SNAP + t * 32u);
+    if (sn[3] == 64 && sn[4] == 64 && sn[5] == 64) sn[3] = 0;
+    for (unsigned j = 1; j < n; j++) sq_add(2, 0, t, nt[j], ch_arp_vel[t], ch_ticks + due[j]);
+}
+
 DATA uint8_t ch_stack[CH_SLOTS], ch_depth;
 DATA uint8_t ch_pg_stack[CH_SLOTS], ch_pg_depth;     /* the same, for the CHORDS page's keys */
 
-static void chord_on(unsigned key) {
-    const ChVoicing *v = keyed(&ch_bank[U8(BANK) & 15][key].v, ch_key[U8(BANK) & 15]);
+static void tails_end(void);
+/* U6: a chord sounding again because the newer key was let go (last-pressed priority) is not
+ * recorded again: its press already was, and live recording stacked it onto the step then
+ * playing. Nor are its note-offs. */
+DATA uint8_t ch_norec[CH_SLOTS];
+static void chord_on_rec(unsigned key, unsigned rec);
+static void chord_on(unsigned key) { chord_on_rec(key, 1); }
+static void chord_on_rec(unsigned key, unsigned rec) {
+    tails_end();                                /* the last chord's strum, let go, ends here */
+    unsigned b = U8(BANK) & 15;
+    const ChVoicing *v = keyed(&ch_bank[b][key].v, ch_key[b]);
     unsigned t = U8(UI_TRACK) & 7;
     if (!v->n) return;
     /* the track's VEL, as stock's CHROMATIC note reads it (0x400436ac) */
     unsigned vel = U8(U32(BANK_RAM) + U8(UI_PART) * 0x18b2u + t * 0x20u + 0x8f163u);
-    for (unsigned k = 0; k < v->n; k++) {      /* the lowest first: live recording's NOTE, the rest NOT2-4 */
-        ch_held[key][k] = v->note[k];
-        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(t, v->note[k], vel, 0);
-        post(0x46, v->note[k], vel, 0);
+    const uint8_t *st = strum_of(b, key);
+    uint8_t nt[ST_NOTES], due[ST_NOTES];
+    unsigned sn = strum_plan(st, v, nt, due), c = sn ? sn : v->n, m = 0;
+    /* live recording takes the chord whole (one trig, NOTE and NOT2-4), the lowest first */
+    ch_norec[key] = (uint8_t)!rec;
+    if (rec) {
+        for (unsigned k = 0; k < v->n && k < CH_TRIG_VOICES; k++) post(0x46, v->note[k], vel, 0);   /* the step's four */
+        if (U32(LIVE_REC)) cap_post(v, sn ? st : 0);  /* T5: the step keeps its strum; V0 its notes 5-8 */
+    }
+    /* T6: ARP on: the arp gets the lowest note alone, and each of its steps strums the chord */
+    if (t < 8) ch_arp_slot[t] = 0;
+    if (sn && t < 8 && arp_on(t)) {
+        ch_arp_v[t] = *v;
+        for (unsigned k = 0; k < ST_B; k++) ch_arp_st[t][k] = st[k];
+        ch_arp_key[t] = v->note[0];
+        ch_arp_vel[t] = (uint8_t)vel;
+        ch_arp_slot[t] = (uint8_t)(key + 1);
+        c = 1;
+        sn = 0;
+    }
+    /* the notes sound in the strum's order, the first now, the rest from the tick (R6) */
+    for (unsigned j = 0; j < c; j++) {
+        unsigned note = sn ? nt[j] : v->note[j];
+        if (sn && due[j] && sq_add(0, key, t, note, vel, ch_ticks + due[j])) continue;
+        ch_held_on[key][m] = ch_ticks;
+        ch_held[key][m++] = (uint8_t)note;
+        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(t, note, vel, 0);
     }
     ch_held_at[key] = U32(NOW);
-    ch_held_n[key] = v->n;
+    ch_held_tick[key] = ch_ticks;
+    ch_held_n[key] = (uint8_t)m;
     ch_held_t[key] = (uint8_t)t;
     ch_current[t] = (uint8_t)(key + 1);
 }
 
-static void chord_off(unsigned key) {
+/* T5: the trig keys' strums still running after their keys were let go: their notes still to
+ * sound dropped, their offs sent now */
+static void tails_end(void) {
+    for (unsigned i = 0; i < SQ_N; i++) {
+        StrumNote *e = &ch_sq[i];
+        if (!e->on || (e->raw != 3 && e->raw != 4)) continue;
+        e->on = 0;
+        if (e->raw == 3) FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(e->t, e->note, 0, 0);
+    }
+}
+
+/* T5: a key let go before its strum ended: the strum goes on; each note sounds as long as the key
+ * was held (at least 6 ticks), from when it started */
+static void chord_let_go(unsigned key) {
+    uint32_t held = ch_ticks - ch_held_tick[key];
+    if (held < 6) held = 6;
+    if (held > 255) held = 255;
+    unsigned pending = 0;
+    for (unsigned i = 0; i < SQ_N; i++)
+        if (ch_sq[i].on && ch_sq[i].raw == 0 && ch_sq[i].key == key) { ch_sq[i].raw = 4; ch_sq[i].pad = (uint8_t)held; pending = 1; }
+    if (!pending) return;
     uint32_t length = U32(NOW) - ch_held_at[key];
     for (unsigned k = 0; k < ch_held_n[key]; k++) {
-        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(ch_held_t[key], ch_held[key][k], 0, 0);
-        post(0x4a, ch_held[key][k], 0, length);
+        uint32_t off = ch_held_on[key][k] + held;
+        if (!ch_norec[key]) post(0x4a, ch_held[key][k], 0, length);
+        if ((int32_t)(off - ch_ticks) <= 0 || !sq_add(3, 0xff, ch_held_t[key], ch_held[key][k], 0, off))
+            FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(ch_held_t[key], ch_held[key][k], 0, 0);
     }
     ch_held_n[key] = 0;
+}
+
+static void chord_off(unsigned key) {
+    uint32_t length = U32(NOW) - ch_held_at[key];
+    if (ch_held_t[key] < 8 && ch_arp_slot[ch_held_t[key]] == key + 1) {
+        unsigned t = ch_held_t[key];
+        volatile uint8_t *sn = (volatile uint8_t *)(uintptr_t)(SNAP + t * 32u);
+        ch_arp_slot[t] = 0;
+        if (sn[3] == 0 && sn[4] == 64 && sn[5] == 64) sn[3] = 64;    /* as ch_arp_step found it */
+    }
+    for (unsigned i = 0; i < SQ_N; i++) if (ch_sq[i].raw == 0 && ch_sq[i].key == key) ch_sq[i].on = 0;
+    for (unsigned k = 0; k < ch_held_n[key]; k++) {
+        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(ch_held_t[key], ch_held[key][k], 0, 0);
+        if (!ch_norec[key]) post(0x4a, ch_held[key][k], 0, length);
+    }
+    ch_held_n[key] = 0;
+}
+
+/* A strummed note due (the sys task, from ch_seq_tick's post or the page tick): it sounds, and is
+ * kept with its key's (or the audition's) notes, so their note-off ends it. */
+/* the sys task, woken by ch_seq_tick: every note due sounds */
+void ch_strum_run(uint32_t arg) {
+    (void)arg;
+    ch_kick = 0;
+    uint32_t now = ch_ticks;
+    for (unsigned i = 0; i < SQ_N; i++)
+        if (ch_sq[i].on && ch_sq[i].raw != 2 && (int32_t)(now - ch_sq[i].due) >= 0) ch_strum_fire(i);
+}
+
+void ch_strum_fire(uint32_t i) {
+    if (i >= SQ_N || !ch_sq[i].on) return;
+    StrumNote *e = &ch_sq[i];
+    e->on = 0;
+    if (e->raw == 2) return;                    /* a step's: sounded in the tick (seq_fire) */
+    if (e->raw == 3) { FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(e->t, e->note, 0, 0); return; }
+    if (e->raw == 4) {
+        FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(e->t, e->note, e->vel, 0);
+        if (!sq_add(3, 0xff, e->t, e->note, 0, ch_ticks + e->pad))
+            FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(e->t, e->note, 0, 0);
+        return;
+    }
+    if (e->raw) {
+        if (ch_on_n >= ST_NOTES) return;
+        ch_on_note[ch_on_n++] = e->note;
+        send((uint8_t)(0x90 | ch_on_ch), e->note, e->vel);
+        return;
+    }
+    if (ch_held_n[e->key] >= ST_NOTES) return;
+    ch_held_on[e->key][ch_held_n[e->key]] = ch_ticks;
+    ch_held[e->key][ch_held_n[e->key]++] = e->note;
+    FN(NOTE_EVT, unsigned, unsigned, unsigned, unsigned)(e->t, e->note, e->vel, 0);
 }
 
 static int stack_find(unsigned key) {
@@ -224,8 +800,9 @@ void ch_chord_key(unsigned key, unsigned edge) {
     for (unsigned j = (unsigned)i; j + 1 < ch_depth; j++) ch_stack[j] = ch_stack[j + 1];
     ch_depth--;
     if (!top) return;                                         /* an older key: silent already */
-    chord_off(key);
-    if (ch_depth) chord_on(ch_stack[ch_depth - 1]);           /* the one still held, again */
+    if (ch_depth) chord_off(key);                             /* an older key sounds again: this one ends */
+    else { chord_let_go(key); chord_off(key); }               /* T5: a strum still running goes on */
+    if (ch_depth) chord_on_rec(ch_stack[ch_depth - 1], 0);    /* the one still held, again (not recorded) */
 }
 
 /* Every chord key let go at once (the keys left CHORDS). */
@@ -254,8 +831,18 @@ void ch_leds(void) {
  * the project store when it changed; chords.strd is its copy at the project
  * store, copied back at a reload. As TURING's turing.work. */
 
-/* VERSION 2 (R3): the slots, then each bank's KEY (ch_key, a signed byte); 1 had the slots only. */
-enum { MAGIC = 0x43485244u, VERSION = 2u, VERSION1 = 1u, WORK_B = CH_FILE_B + CH_BANKS };
+/* VERSION 8 (V0): as 7, the slots eight notes each (CH_SLOT_B) and ch_cap's records the steps'
+ * notes 5-8 too (CAP_B 16); before, four (CH_SLOT4_B) and 12. Older files are read with the slots
+ * moved up by OLD_D and their slots and records widened.
+ * VERSION 7 (U0): as 6, OCT signed (-3..+3). VERSION 6 (T3): the slots, each bank's KEY (ch_key, a signed byte), each slot's STRUM (ST_B bytes),
+ * ALL, each bank's global STRUM, then the recorded steps' strum (ch_cap, CAP_N records of CAP_B).
+ * 5 (S10) and 4 (S9): STRUM in three bytes, and no ch_cap; 4's LEN 4 ticks a step. 3 (R6) ended
+ * after ALL (no global); 2 (R3) after the KEYs; 1 had the slots. */
+enum { MAGIC = 0x43485244u, VERSION = 8u, VERSION7 = 7u, VERSION6 = 6u, VERSION5 = 5u, VERSION4 = 4u, VERSION3 = 3u, VERSION2 = 2u, VERSION1 = 1u,
+       WORK2_B = CH_FILE_B + CH_BANKS, O3_ALL = WORK2_B + CH_BANKS * CH_SLOTS * ST3_B, WORK3_B = O3_ALL + 1,
+       WORK45_B = WORK3_B + CH_BANKS * ST3_B,
+       W_ALL = WORK2_B + ST_ALL_B, W_G = W_ALL + 1, W_CAP = W_G + ST_G_B, WORK_B = W_CAP + CAP_N * CAP_B,
+       OLD_D = CH_FILE_B - CH_FILE4_B, WORK67_B = W_CAP - OLD_D + CAP_N * CAP_B6 };
 static const char WORK[] = "%s/chords.work", STRD[] = "%s/chords.strd", BAK[] = "%s/chords.bak";
 
 int32_t  ch_file_path(const char *format, char *out);
@@ -268,7 +855,7 @@ void     ch_file_refuse(void);
 extern char    ch_path[260], ch_path2[260];
 extern uint8_t ch_fbuf[WORK_B], ch_fsaved[WORK_B];             /* hooks.s, in the image: zero at boot */
 DATA uint8_t ch_nowrite, ch_backup;
-_Static_assert(WORK_B == 3600, "hooks.s reserves 3600 bytes for ch_fbuf and ch_fsaved");
+_Static_assert(WORK_B == 14449, "hooks.s reserves 14452 bytes for ch_fbuf and ch_fsaved");
 
 static unsigned same(const void *a, const void *b, uint32_t n) {
     const uint8_t *x = a, *y = b;
@@ -291,12 +878,20 @@ static int32_t file_copy(const char *to, const char *from) {
 static void pack_work(uint8_t *out) {
     ch_pack(ch_bank, out);
     for (unsigned b = 0; b < CH_BANKS; b++) out[CH_FILE_B + b] = (uint8_t)ch_key[b];
+    copy_bytes(out + WORK2_B, ch_strum, ST_ALL_B);
+    out[W_ALL] = ch_strum_all;
+    copy_bytes(out + W_G, ch_strum_g, ST_G_B);
+    copy_bytes(out + W_CAP, ch_cap, CAP_N * CAP_B);
 }
 
 static void fresh(void) {
     ch_ready = 0;
     ready();
     for (unsigned b = 0; b < CH_BANKS; b++) ch_key[b] = 0;
+    for (unsigned i = 0; i < ST_ALL_B; i++) (&ch_strum[0][0][0])[i] = 0;
+    for (unsigned b = 0; b < CH_BANKS; b++) strum_g_fresh(ch_strum_g[b]);
+    for (unsigned i = 0; i < CAP_N; i++) for (unsigned k = 0; k < CAP_B; k++) ch_cap[i][k] = k && k < CAP_X ? 0 : 0xff;
+    ch_strum_all = 0;
     pack_work(ch_fsaved);
 }
 
@@ -325,7 +920,12 @@ static void load(void) {
     ch_file_path(WORK, ch_path);
     if (ch_file_open(ch_path, "r") < 0) return;
     unsigned good = ch_file_read(head, sizeof head) == 1 && head[0] == MAGIC
-                 && ((head[1] == VERSION && head[2] == WORK_B) || (head[1] == VERSION1 && head[2] == CH_FILE_B))
+                 && ((head[1] == VERSION && head[2] == WORK_B)
+                     || ((head[1] == VERSION7 || head[1] == VERSION6) && head[2] == WORK67_B)
+                     || ((head[1] == VERSION5 || head[1] == VERSION4) && head[2] == WORK45_B - OLD_D)
+                     || (head[1] == VERSION3 && head[2] == WORK3_B - OLD_D)
+                     || (head[1] == VERSION2 && head[2] == WORK2_B - OLD_D)
+                     || (head[1] == VERSION1 && head[2] == CH_FILE4_B))
                  && ch_file_read(ch_fbuf, head[2]) == 1;
     ch_file_close();
     if (!good || ch_file_crc(ch_fbuf, head[2]) != head[3]) {
@@ -333,10 +933,57 @@ static void load(void) {
         ch_file_refuse();
         return;
     }
-    ch_unpack(ch_fbuf, ch_bank);
+    if (head[1] < VERSION) {                    /* four notes a slot: the rest moved up to where 8's is */
+        for (uint32_t i = head[2]; i-- > CH_FILE4_B;) ch_fbuf[i + OLD_D] = ch_fbuf[i];
+        ch_unpack4(ch_fbuf, CH_BANKS * CH_SLOTS, &ch_bank[0][0]);
+    } else ch_unpack(ch_fbuf, ch_bank);
     for (unsigned b = 0; b < CH_BANKS; b++) {
-        int k = head[1] == VERSION ? (int8_t)ch_fbuf[CH_FILE_B + b] : 0;
+        int k = head[1] != VERSION1 ? (int8_t)ch_fbuf[CH_FILE_B + b] : 0;
         ch_key[b] = (int8_t)(k < -12 || k > 12 ? 0 : k);
+    }
+    if (head[1] >= VERSION6) {
+        unsigned old = head[1] == VERSION6;
+        copy_bytes(ch_strum, ch_fbuf + WORK2_B, ST_ALL_B);
+        for (unsigned i = 0; i < CH_BANKS * CH_SLOTS; i++) {
+            strum_clean(&ch_strum[0][0][0] + i * ST_B);
+            if (old) strum_oct_old(&ch_strum[0][0][0] + i * ST_B);
+        }
+        ch_strum_all = ch_fbuf[W_ALL] != 0;
+        copy_bytes(ch_strum_g, ch_fbuf + W_G, ST_G_B);
+        for (unsigned b = 0; b < CH_BANKS; b++) {
+            ch_strum_g[b][ST_CRV] &= (uint8_t)~ST_OWN;
+            strum_clean(ch_strum_g[b]);
+            if (old) strum_oct_old(ch_strum_g[b]);
+        }
+        if (head[1] == VERSION) copy_bytes(ch_cap, ch_fbuf + W_CAP, CAP_N * CAP_B);
+        else
+            for (unsigned i = 0; i < CAP_N; i++) {
+                copy_bytes(ch_cap[i], ch_fbuf + W_CAP + i * CAP_B6, CAP_B6);
+                for (unsigned k = CAP_B6; k < CAP_B; k++) ch_cap[i][k] = 0xff;
+            }
+        for (unsigned i = 0; i < CAP_N; i++) {
+            uint8_t *c = ch_cap[i];
+            if (c[CAP_BANK] >= CH_BANKS) { c[CAP_BANK] = 0xff; continue; }
+            if (old && (c[CAP_ST] == 2 || c[CAP_ST] == 4) && (c[CAP_ST + 3] >> 4))
+                c[CAP_ST + 3] = (uint8_t)((c[CAP_ST + 3] & 15) | ((16 - (c[CAP_ST + 3] >> 4)) & 15) << 4);
+        }
+    } else if (head[1] >= VERSION3) {
+        for (unsigned i = 0; i < CH_BANKS * CH_SLOTS; i++) {
+            uint8_t *st = &ch_strum[0][0][0] + i * ST_B;
+            strum_from3(st, ch_fbuf + WORK2_B + i * ST3_B);
+            strum_clean(st);
+            if (head[1] == VERSION3) strum_own_old(st);
+            if (head[1] < VERSION5) strum_len_old(st);
+        }
+        ch_strum_all = ch_fbuf[O3_ALL] != 0;
+        for (unsigned b = 0; b < CH_BANKS; b++) {
+            uint8_t *g = ch_strum_g[b];
+            if (head[1] >= VERSION4) strum_from3(g, ch_fbuf + WORK3_B + b * ST3_B);
+            else g[ST_MODE] = 0, g[ST_LEN] = g[ST_LENB] = 6, g[ST_CRV] = 0;   /* R6's banks: their unset slots stay still */
+            if (head[1] < VERSION5) strum_len_old(g);
+            g[ST_CRV] = 0;
+            strum_clean(g);
+        }
     }
     pack_work(ch_fsaved);
 }
@@ -372,6 +1019,8 @@ DATA uint8_t  ch_pushed;
 DATA uint8_t  ch_slot;          /* the slot edited, 0..15 */
 DATA uint8_t  ch_func;          /* FUNC as last drawn */
 DATA uint8_t  ch_answers;       /* LEAD's answers for the slot edited, 0 when not LEAD */
+DATA uint8_t  ch_answers_all;   /* V0: the same, every voice led (lead CH_LEAD_MAX + n) */
+DATA uint8_t  ch_ncur;          /* V0: the notes row's cursor (ch_menu 4): 0 the name, k note k */
 uint8_t  ch_win_t, ch_win_b;    /* the track and bank the page shows */
 char     ch_text[12];
 
@@ -399,7 +1048,33 @@ static ChSlot *slot(void) {
 }
 
 static void hear(const ChVoicing *v, unsigned held) {
-    sound(keyed(v, ch_key[ch_win_b]), held);
+    sound_st(keyed(v, ch_key[ch_win_b]), held, strum_of(ch_win_b, ch_slot));
+}
+
+/* V3: one note of the audition changed (old out, new in; -1 none): while the audition sounds and
+ * no strum is still on its way, only those two are sent, the others ringing on -- the whole chord
+ * sent again at every detent clicked. Else the chord is heard as hear() does. */
+static void hear_change(const ChVoicing *v, int old, int now) {
+    unsigned busy = 0;
+    for (unsigned i = 0; i < SQ_N && !busy; i++) busy = ch_sq[i].on && ch_sq[i].raw == 1;
+    if (!ch_on_n || busy) { hear(v, 0); return; }
+    int k = ch_key[ch_win_b];
+    if (old >= 0) {
+        int o = old + k;
+        for (unsigned i = 0; i < ch_on_n; i++)
+            if (ch_on_note[i] == o) {
+                send((uint8_t)(0x80 | ch_on_ch), (uint8_t)o, 0);
+                for (unsigned j = i + 1; j < ch_on_n; j++) ch_on_note[j - 1] = ch_on_note[j];
+                ch_on_n--;
+                break;
+            }
+    }
+    int n = now + k;
+    if (now >= 0 && n >= 0 && n <= 127 && ch_on_n < ST_NOTES) {
+        ch_on_note[ch_on_n++] = (uint8_t)n;
+        send((uint8_t)(0x90 | ch_on_ch), (uint8_t)n, VELOCITY);
+    }
+    if (!ch_on_held) ch_on_left = HOLD_TICKS;
 }
 
 static const ChVoicing *before(void) {
@@ -439,10 +1114,22 @@ static const char *const type_cells[] = {
     "MAJ", "MIN", "7", "MAJ7", "MIN7", "HDIM", "DIM", "DIM7", "AUG", "SUS2", "SUS4",
     "7SU4", "6", "MIN6", "ADD9", "MAD9", "MMA7", "9", "MIN9", "MAJ9", "5",
 };
+/* V3: a chord's name as the page shows it: its root, a space, the TYPE column's name (C MAJ,
+ * D MIN7); ? an unknown chord, - none. out: 12 bytes. */
+static void chord_label(const ChVoicing *v, char *out) {
+    unsigned r, t;
+    if (!v->n) { out[0] = '-'; out[1] = 0; return; }
+    if (!ch_identify(v, &r, &t) || t >= sizeof type_cells / sizeof type_cells[0]) { out[0] = '?'; out[1] = 0; return; }
+    char *p = put_s(out, note_names[r]);
+    *p++ = ' ';
+    p = put_s(p, type_cells[t]);
+    *p = 0;
+}
+
 static const char *const spread_cells[CH_SPREADS] = {"CLS", "DRP2", "DRP3", "OPEN", "BASS", "10E", "WIDE"};
 
 static const char *const labels[6] = {"ROOT", "TYPE", "INV", "SPRD", "OCT", "VOIX"};
-static const char *const func_labels[6] = {"VX1", "VX2", "VX3", "VX4", "BASS", "GAMME"};
+static const char *const func_labels[6] = {"", "", "", "", "BASS", "GAMME"};   /* V0: no VX1-4 */
 
 static const char *value(const ChSlot *c, unsigned k) {
     char *p = ch_text;
@@ -456,9 +1143,16 @@ static const char *value(const ChSlot *c, unsigned k) {
     case 5:
         if (c->mode == CH_MODE_EDIT) return "EDIT";
         if (!ch_answers) return "-";
-        p = put_u(p, c->lead + 1u);
-        *p++ = '/';
-        p = put_u(p, ch_answers);
+        if (c->lead >= CH_LEAD_MAX) {           /* V0: every voice led */
+            *p++ = 'A';
+            p = put_u(p, c->lead - CH_LEAD_MAX + 1u);
+            *p++ = '/';
+            p = put_u(p, ch_answers_all);
+        } else {
+            p = put_u(p, c->lead + 1u);
+            *p++ = '/';
+            p = put_u(p, ch_answers);
+        }
         break;
     }
     *p = 0;
@@ -466,7 +1160,7 @@ static const char *value(const ChSlot *c, unsigned k) {
 }
 
 static const char *func_value(const ChSlot *c, unsigned k) {
-    if (k < CH_VOICES) return k < c->v.n ? note_name(c->v.note[k]) : "-";
+    if (k < 4) return "";
     if (k == 4) return c->flags & CH_BASS_ROOT ? "ROOT" : "FREE";
     return c->degree < 7 ? degrees[c->degree] : "-";
 }
@@ -488,9 +1182,40 @@ static const char *key_label(int k) {
 DATA uint8_t ch_km;
 DATA uint8_t ch_km_pushed;
 static const char *const km_rows[3] = {"COMMIT TO SLOTS", "COMMIT TO SEQ TRIGS", "COMMIT TO BOTH"};
+/* R6: STRUM's panel over the page (ch_sm_layer pushed): 0 shut, else the row + 1 (ALL MODE LEN CRV) */
+DATA uint8_t ch_sm;
+DATA uint8_t ch_sm_pushed;
+enum { SM_ROWS = 7 };
+static const char *const sm_rows[SM_ROWS] = {"ALL", "SLOT", "MODE", "LEN A", "LEN B", "CRV", "OCT"};
+static const char *const st_crvs[ST_CRVS] = {"LIN", "EXP", "LOG", "RND", "SWING"};
+DATA uint8_t ch_sm_xf;          /* the crossfader the panel was drawn at */
+static const char *const st_modes[ST_MODES] = {"OFF", "UP", "DOWN", "ALT UP", "ALT DOWN"};
+/* stock's note LEN fractions (STEP VIEW's sg_lv / sg_lt): the value of each, 96 a bar */
+enum { LEN_N = 14 };                    /* LEN in ticks, 384 a bar */
+static const uint8_t len_v[LEN_N] = {3, 6, 9, 12, 18, 24, 36, 48, 60, 72, 84, 96, 108, 120};
+static const char *const len_t[LEN_N] = {"1/128", "1/64", "3/128", "1/32", "3/64", "1/16", "3/32", "1/8", "5/32",
+                                         "3/16", "7/32", "1/4", "9/32", "5/16"};
+static char sm_text[16];
+/* LEN's readout: the value, then the nearest fraction; between two, - before it when the value
+ * is short of it, + after it when past it */
+static const char *len_label(unsigned v) {
+    unsigned best = 0;
+    for (unsigned i = 1; i < LEN_N; i++) {
+        int d = (int)len_v[i] - (int)v, e = (int)len_v[best] - (int)v;
+        if ((d < 0 ? -d : d) < (e < 0 ? -e : e)) best = i;
+    }
+    char *p = put_u(sm_text, v);
+    p = put_s(p, v && v < len_v[best] ? "  -" : "  ");
+    p = put_s(p, v ? len_t[best] : "0");
+    if (v > len_v[best]) p = put_s(p, "+");
+    *p = 0;
+    return sm_text;
+}
 enum { KM_X1 = 10, KM_X2 = 117, KM_TOP = 13, KM_PITCH = 8 };
 
+static void kl_sync(void);
 static void page_draw(void) {
+    kl_sync();
     if (!ch_win) return;
     ready();
     uint32_t s = ch_win + 36;
@@ -501,17 +1226,29 @@ static void page_draw(void) {
     fill(s, 0, 0, PAGE_W - 1, PAGE_H - 1, 0);
     /* Everything sits low (R1), the rows above the notes free. The notes, lowest left, on screen
      * rows 14..20. */
-    for (unsigned k = 0; k < CH_VOICES; k++)
-        centred(FONT5, s, X0 + 16 + 32 * (int)k, 43, k < c->v.n ? note_name(c->v.note[k]) : "");
-    /* The sixteen slots: a box each, filled when it holds a chord, the one
+    /* V0: the notes row, screen rows 14..20: the chord's notes lowest first in eight places 16 px
+     * apart, '+' where there is none; the cursor (ch_menu 4) inverted. V3: the chord's name moved to
+     * the slots' row (its place 0), hard left of the sixteen boxes. */
+    char nm[12];
+    chord_label(&c->v, nm);
+    unsigned last = c->v.n < CH_VOICES ? c->v.n + 1 : c->v.n;
+    if (ch_ncur > last) ch_ncur = (uint8_t)last;
+    for (unsigned k = 0; k < CH_VOICES; k++) {
+        int cx = 8 + 16 * (int)k;
+        centred(FONT, s, cx, 44, k < c->v.n ? note_name(c->v.note[k]) : "+");
+        if (ch_menu == 4 && ch_ncur == k + 1u) fill(s, cx - 7, 43, cx + 7, 50, -1);
+    }
+    /* The chord's name, then the sixteen slots: a box each, filled when it holds a chord, the one
      * edited outlined twice; screen rows 24..29. */
+    text(FONT, s, 1, 34, nm);
+    if (ch_menu == 4 && !ch_ncur) fill(s, 0, 33, width(FONT, nm) + 1, 40, -1);
     for (unsigned i = 0; i < CH_SLOTS; i++) {
-        int x = X0 + (int)i * 8;
-        fill(s, x + 1, 34, x + 6, 39, 1);
-        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 5, 38, 0);
+        int x = 32 + (int)i * 6;
+        fill(s, x + 1, 34, x + 5, 39, 1);
+        if (!ch_bank[ch_win_b][i].v.n) fill(s, x + 2, 35, x + 4, 38, 0);
         if (i == ch_slot) {
-            fill(s, x, 33, x + 7, 33, 1);
-            fill(s, x, 40, x + 7, 40, 1);
+            fill(s, x, 33, x + 6, 33, 1);
+            fill(s, x, 40, x + 6, 40, 1);
         }
     }
     /* Labels and values: screen rows 37 and 45. */
@@ -538,6 +1275,7 @@ static void page_draw(void) {
     for (unsigned m = 0; m < 3; m++) {
         const char *nm = menu_names[m];
         if (m == 1 && (ch_key[ch_win_b] || ch_menu == 2)) nm = key_label(ch_key[ch_win_b]);
+        if (m == 2) nm = ch_strum_all ? "STRUM ON" : "STRUM OFF";
         int w = width(FONT, nm);
         int x = m == 0 ? MENU_M : m == 1 ? (PAGE_W - w) / 2 : PAGE_W - MENU_M - w;
         text(FONT, s, x, 55, nm);
@@ -566,36 +1304,103 @@ static void page_draw(void) {
     p = put_s(p, "/16");
     *p = 0;
     text(FONT, s, X0 + 2, 1, ch_text);
-    ch_name(&c->v, ch_text);
+    chord_label(&c->v, ch_text);
+    {   /* U8: the chord the keys played last, as the trig mode box had it: name, bass, how made */
+        unsigned cur = ch_current[ch_win_t];
+        const ChSlot *l = cur ? &ch_bank[ch_win_b][cur - 1] : 0;
+        if (l && l->v.n) {
+            char line[24], nm[CH_NAME + 4];
+            chord_label(&l->v, nm);
+            char *q = put_s(line, nm);
+            *q++ = ' ';
+            q = put_s(q, note_name(l->v.note[0]));
+            *q++ = ' ';
+            if (l->mode == CH_MODE_BUILT) q = put_s(q, spread_cells[l->spread]);
+            else if (l->mode == CH_MODE_LEAD) q = put_u(put_s(q, "VOIX "), l->lead + 1u);
+            else q = put_s(q, "EDIT");
+            *q = 0;
+            text(FONT, s, PAGE_W - 3 - width(FONT, line), 1, line);
+            ch_text[0] = 0;
+        }
+    }
     text(FONT, s, PAGE_W - 3 - width(FONT, ch_text), 1, ch_text);
     fill(s, 0, 0, PAGE_W - 1, BAND - 1, -1);
+    /* STRUM's panel (R6; SLOT S9; LEN B, OCT T3): the whole screen, its title STRUM  SLOT n (with
+     * the crossfader's LEN when LEN and LEN B differ), seven rows 7 apart, the cursor inverted;
+     * MODE to OCT are the global's while SLOT is GLOBAL. */
+    if (ch_sm) {
+        const uint8_t *st = strum_of(ch_win_b, ch_slot);
+        unsigned own = (ch_strum[ch_win_b][ch_slot][ST_CRV] & ST_OWN) != 0;
+        int b0 = 63;                            /* the whole screen, the band under it */
+        fill(s, 0, 63 - b0, PAGE_W - 1, 63, 0);
+        fill(s, KM_X1, 63 - b0, KM_X2, 63 - b0, 1);
+        fill(s, KM_X1, 63 - b0, KM_X1, 63, 1);
+        fill(s, KM_X2, 63 - b0, KM_X2, 63, 1);
+        char title[24];
+        char *q = put_u(put_s(title, st[ST_LEN] != st[ST_LENB] ? "SLOT " : "STRUM  SLOT "), ch_slot + 1u);
+        if (st[ST_LEN] != st[ST_LENB]) q = put_u(put_s(q, "  XF LEN "), strum_len(st));
+        *q = 0;
+        centred(FONT, s, 64, 63 - 6, title);
+        fill(s, KM_X1, 63 - 7, KM_X2, 63, -1);
+        for (unsigned r = 0; r < SM_ROWS; r++) {
+            int top = 9 + 7 * (int)r;
+            static const char *const octs[2 * ST_OCT_MAX + 1] = {"-3", "-2", "-1", "OFF", "+1", "+2", "+3"};
+            const char *v = r == 0 ? (ch_strum_all ? "ON" : "OFF") : r == 1 ? (own ? "OWN" : "GLOBAL")
+                          : r == 2 ? st_modes[st[ST_MODE]] : r == 3 ? len_label(st[ST_LEN])
+                          : r == 4 ? len_label(st[ST_LENB]) : r == 5 ? st_crvs[st[ST_CRV] & ~ST_OWN]
+                          : octs[(int8_t)st[ST_OCT] + ST_OCT_MAX];
+            text(FONT, s, KM_X1 + 5, 59 - top, sm_rows[r]);
+            text(FONT, s, KM_X1 + 45, 59 - top, v);
+            if (ch_sm == r + 1u) fill(s, KM_X1 + 2, 63 - (top + 5), KM_X2 - 2, 63 - (top - 1), -1);
+        }
+        ch_sm_xf = (uint8_t)(U32(XFADER) & 127);
+    }
     U32(SCRDIRTY) = 1;
     FN(LEDS, unsigned)(0);      /* the keys again: CHORDS' slots (trig mode 2), or the keyboard while FUNC is held */
 }
 
 /* The slot's notes again, the answers counted, and heard. */
+static void count_answers(const ChSlot *c);
 static void apply(unsigned heard) {
     ChSlot *c = slot();
-    ch_answers = (uint8_t)ch_slot_apply(c, before());
+    ch_slot_apply(c, before());
+    count_answers(c);
     if (heard) hear(&c->v, 0);
     page_draw();
 }
 
 /* A slot chosen: its LEAD answers counted again (the slot before may have
  * changed); its notes kept as they were. */
-static void select_slot(unsigned i) {
-    ch_slot = (uint8_t)i;
-    ChSlot *c = slot();
-    ch_answers = 0;
+static void count_answers(const ChSlot *c) {
+    ch_answers = ch_answers_all = 0;
     if (c->v.n && c->mode == CH_MODE_LEAD && before() && before()->n) {
         ChVoicing out[CH_LEAD_MAX];
-        ch_answers = (uint8_t)ch_lead(before(), c->root, c->type, c->flags & CH_BASS_ROOT, out, CH_LEAD_MAX);
+        unsigned f = c->flags & CH_BASS_ROOT;
+        ch_answers = (uint8_t)ch_lead(before(), c->root, c->type, f, out, CH_LEAD_MAX);
+        ch_answers_all = (uint8_t)ch_lead(before(), c->root, c->type, f | CH_LEAD_ALL, out, CH_LEAD_MAX);
     }
 }
 
+static void select_slot(unsigned i) {
+    ch_slot = (uint8_t)i;
+    count_answers(slot());
+}
+
 static void km_shut(void);
+static void sm_shut(void);
+/* S10: LEVEL turns KEY while the cursor is on it (hooks.s ch_kl_layer, pushed only then) */
+extern const uint8_t ch_kl_layer[];
+DATA uint8_t ch_kl_pushed;
+static void kl_sync(void) {
+    unsigned want = ch_win && (ch_menu == 2 || ch_menu == 4);
+    if (want && !ch_kl_pushed) { FN(LPUSH, const void *)(ch_kl_layer); ch_kl_pushed = 1; }
+    else if (!want && ch_kl_pushed) { FN(LPOP, const void *)(ch_kl_layer); ch_kl_pushed = 0; }
+}
 void ch_win_closed(void) {
     km_shut();
+    sm_shut();
+    ch_win = 0;
+    kl_sync();
     silence();
     ch_win = 0;
     ch_pg_depth = 0;
@@ -644,7 +1449,14 @@ static unsigned ch_side(void) {
 
 void ch_page_tick(void) {
     up_layer_tick();
+    /* the sequencer's tick stopped (ch_ticks still for 3 display ticks): what waits sounds here */
+    if (ch_ticks != ch_ticks_seen) { ch_ticks_seen = ch_ticks; ch_tick_idle = 0; }
+    else if (ch_tick_idle < 3) ch_tick_idle++;
+    else
+        for (unsigned i = 0; i < SQ_N; i++)
+            if (ch_sq[i].on) { ch_strum_fire(i); break; }
     if (ch_on_left && !--ch_on_left && !ch_on_held) silence();
+    if (ch_win && ch_sm && ch_sm_xf != (U32(XFADER) & 127)) page_draw();   /* the title's crossfader LEN */
     /* A chord key still held when the keys leave CHORDS (another trig mode,
      * audio mode): its release goes elsewhere, so its notes end here. */
     if (U32(TRIG_MODE) != 2 || !ch_side())
@@ -678,10 +1490,64 @@ static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* V0: the notes row. LEVEL on note k moves it a semitone a detent, over the others (no unison),
+ * the cursor with it; turned below 0 it goes. YES on a '+' adds the note before it an octave up
+ * (else the nearest free note above). The chord becomes EDIT, named again. */
+static void edited(ChSlot *c, int old, int now) {
+    c->mode = CH_MODE_EDIT;
+    ch_answers = ch_answers_all = 0;
+    unsigned r, t;
+    if (ch_identify(&c->v, &r, &t)) { c->root = (uint8_t)r; c->type = (uint8_t)t; }
+    hear_change(&c->v, old, now);
+    page_draw();
+}
+
+static unsigned has_note(const ChVoicing *v, int x) {
+    for (unsigned k = 0; k < v->n; k++) if (v->note[k] == x) return 1;
+    return 0;
+}
+
+static void note_turn(ChSlot *c, int delta) {
+    unsigned i = ch_ncur - 1u;
+    if (!ch_ncur || i >= c->v.n) return;
+    int x = c->v.note[i], d = delta < 0 ? -1 : 1, was = x;
+    for (int m = delta < 0 ? -delta : delta; m--;) {
+        x += d;
+        while (x >= 0 && x <= 127 && has_note(&c->v, x)) x += d;
+    }
+    if (x > 127) return;
+    ch_toggle(&c->v, c->v.note[i]);             /* out */
+    if (x < 0) {                                /* turned past the bottom: gone */
+        if (ch_ncur > c->v.n) ch_ncur = (uint8_t)(c->v.n + (c->v.n < CH_VOICES));
+        edited(c, was, -1);
+        return;
+    }
+    ch_toggle(&c->v, (unsigned)x);
+    for (unsigned k = 0; k < c->v.n; k++) if (c->v.note[k] == x) ch_ncur = (uint8_t)(k + 1);
+    edited(c, was, x);
+}
+
+static void note_add(ChSlot *c) {
+    if (c->v.n >= CH_VOICES) return;
+    int x = c->v.n ? c->v.note[c->v.n - 1] + 12 : c->oct * 12 + c->root;
+    if (x > 127) x = c->v.n ? c->v.note[c->v.n - 1] + 1 : 60;
+    while (x <= 127 && has_note(&c->v, x)) x++;
+    if (x > 127) return;
+    ch_toggle(&c->v, (unsigned)x);
+    for (unsigned k = 0; k < c->v.n; k++) if (c->v.note[k] == x) ch_ncur = (uint8_t)(k + 1);
+    edited(c, -1, x);
+}
+
+void ch_page_enc(unsigned index, int delta);
+void ch_key_lvl(unsigned index, int delta) {
+    if (!ch_win || (ch_menu != 2 && ch_menu != 4)) { kl_sync(); return; }
+    ch_page_enc(index, delta);
+}
+
 void ch_page_enc(unsigned index, int delta) {
     if (!ch_win) { ch_win_closed(); return; }
     ready();
-    if (ch_km) return;
+    if (ch_km || ch_sm) return;
     if (ch_menu == 2) {                 /* R3: the cursor on KEY: any encoder moves it a semitone a detent */
         ch_key[ch_win_b] = (int8_t)clampi(ch_key[ch_win_b] + delta, -12, 12);
         if (slot()->v.n) hear(&slot()->v, 0);
@@ -689,15 +1555,10 @@ void ch_page_enc(unsigned index, int delta) {
         return;
     }
     ChSlot *c = slot();
+    if (ch_menu == 4 && index == 6) { note_turn(c, delta); return; }   /* V0: LEVEL on a note */
     unsigned lead_ok = before() && before()->n;
     if (U32(FUNC_HELD)) {
-        if (index < CH_VOICES) {
-            if (!c->v.n || !ch_move_voice(&c->v, index, delta)) return;
-            c->mode = CH_MODE_EDIT;
-            ch_answers = 0;
-            hear(&c->v, 0);
-            page_draw();
-        } else if (index == 4) {
+        if (index == 4) {
             c->flags ^= CH_BASS_ROOT;
             if (c->v.n) apply(c->mode == CH_MODE_LEAD);
             else page_draw();
@@ -735,8 +1596,10 @@ void ch_page_enc(unsigned index, int delta) {
             if (c->mode == CH_MODE_EDIT && ch_identify(&c->v, &r, &t)) { c->root = (uint8_t)r; c->type = (uint8_t)t; }
             c->mode = CH_MODE_LEAD;
             c->lead = 0;
-        } else {
-            c->lead = (uint8_t)clampi(c->lead + delta, 0, ch_answers - 1);
+        } else {                                /* V0: the lowest four's answers, then every voice's */
+            int pos = c->lead < CH_LEAD_MAX ? c->lead : ch_answers + c->lead - CH_LEAD_MAX;
+            pos = clampi(pos + delta, 0, ch_answers + ch_answers_all - 1);
+            c->lead = (uint8_t)(pos < ch_answers ? pos : CH_LEAD_MAX + pos - ch_answers);
         }
         apply(1);
         return;
@@ -790,7 +1653,15 @@ void ch_key_up(unsigned code) {
         select_slot(ch_pg_stack[ch_pg_depth - 1]);
         hear(&slot()->v, 1);
         page_draw();
-    } else if (ch_on_held) silence();
+    } else if (ch_on_held) {
+        /* T5: the audition's strum still running goes on, then ends */
+        uint32_t last = 0;
+        for (unsigned i = 0; i < SQ_N; i++)
+            if (ch_sq[i].on && ch_sq[i].raw == 1 && ch_sq[i].due - ch_ticks > last) last = ch_sq[i].due - ch_ticks;
+        if (!last) { silence(); return; }
+        ch_on_held = 0;
+        ch_on_left = (uint16_t)(last / 3 + 8);
+    }
 }
 
 /* An encoder pushed: nothing (a push nudges the knob). */
@@ -832,8 +1703,8 @@ void ch_box_picture(void) {
     }
     if (!cur || !bank[cur - 1].v.n) return;
     const ChSlot *c = &bank[cur - 1];
-    char line[24], name[CH_NAME];
-    ch_name(&c->v, name);
+    char line[24], name[12];
+    chord_label(&c->v, name);
     char *p = put_s(line, name);
     *p++ = ' ';
     p = put_s(p, note_name(c->v.note[0]));          /* the bass */
@@ -926,7 +1797,7 @@ static unsigned chord_lock(const ChVoicing *v, unsigned k) {
 static void lock_step(unsigned t, unsigned step, const ChVoicing *v) {
     volatile uint8_t *ram = step_locks(U32(BANK_RAM), t, step), *cs1 = step_locks(CS1_PATTERNS, t, step);
     ram[0] = cs1[0] = v->note[0];
-    for (unsigned k = 1; k < CH_VOICES; k++) ram[2 + k] = cs1[2 + k] = (uint8_t)chord_lock(v, k);
+    for (unsigned k = 1; k < CH_TRIG_VOICES; k++) ram[2 + k] = cs1[2 + k] = (uint8_t)chord_lock(v, k);
 }
 
 /* The slot whose chord the step holds + 1, 0 none. */
@@ -936,8 +1807,8 @@ static unsigned step_chord(unsigned t, unsigned step, const ChSlot *bank) {
         const ChVoicing *v = &bank[i].v;
         if (!v->n || l[0] != v->note[0]) continue;
         unsigned k = 1;
-        while (k < CH_VOICES && l[2 + k] == chord_lock(v, k)) k++;
-        if (k == CH_VOICES) return i + 1;
+        while (k < CH_TRIG_VOICES && l[2 + k] == chord_lock(v, k)) k++;
+        if (k == CH_TRIG_VOICES) return i + 1;
     }
     return 0;
 }
@@ -971,8 +1842,8 @@ static void pk_draw(void) {
         unsigned row = ch_pk_top + r, i = ch_pk_rows[row];
         int y = PK_ROW0 - (int)r * PK_PITCH;
         const ChSlot *c = &bank[i];
-        char name[CH_NAME], line[24];
-        ch_name(&c->v, name);
+        char name[12], line[24];
+        chord_label(&c->v, name);
         p = put_u(line, i + 1);
         *p++ = ' ';
         p = put_s(p, name);
@@ -1059,7 +1930,12 @@ void ch_pk_yes(void) {
     unsigned i = ch_pk_rows[ch_pk_sel], t = ch_pk_t;
     const ChVoicing *v = &ch_bank[ch_pk_b][i].v;
     for (unsigned k = 0; k < 16; k++)
-        if (ch_pk_held >> k & 1 && ch_pk_page + k < 64) lock_step(t, ch_pk_page + k, v);
+        if (ch_pk_held >> k & 1 && ch_pk_page + k < 64) {
+            lock_step(t, ch_pk_page + k, v);
+            const uint8_t *st = strum_of(ch_pk_b, i);
+            uint8_t nt[ST_NOTES], due[ST_NOTES];
+            cap_step(U8(BANK) & 15, U8(UI_PATTERN) & 15, t, ch_pk_page + k, strum_plan(st, v, nt, due) ? st : 0, v);
+        }
     U32(U32(BANK_RAM) + 0x9b332u) = 1;
     U32(EDITED) = 1;
     FN(LOCKS_DONE, void)();
@@ -1102,10 +1978,20 @@ enum {
     SCAN_STATE = 0x460e76acu,
 };
 enum { SCAN_STATE_LEN = 0x10154, SCAN_MAX = 1024, FW_MAX = 64, FW_NLEN = 32, FW_RLEN = 112, FW_PATH = 200,
-       FW_DEPTH = 4, FW_ROWS = 7, FW_TOP = 9, FW_PITCH = 7, FW_FILE = 16 + CH_SLOTS * CH_SLOT_B };
+       FW_DEPTH = 4, FW_ROWS = 7, FW_TOP = 9, FW_PITCH = 7, FW_FILE1 = 16 + CH_SLOTS * CH_SLOT_B,
+       FW_FILE2 = FW_FILE1 + ST_BANK_B, FW_FILE = FW_FILE2 + ST_B,
+       FW3_FILE2 = FW_FILE1 + CH_SLOTS * ST3_B, FW3_FILE = FW3_FILE2 + ST3_B,
+       FW_OLD_D = CH_SLOTS * (CH_SLOT_B - CH_SLOT4_B) /* BANK1-6: four notes a slot */ };
 
-static const char fw_ext[] = ".CHORDS";
-static const char fw_magic[16] = {'O', 'Z', ' ', 'C', 'H', 'O', 'R', 'D', 'S', ' ', 'B', 'A', 'N', 'K', '1', '\n'};
+static const char fw_ext_bank[] = ".CHORDS", fw_ext_one[] = ".CHORD";
+/* V0: the window also lists single chords (YES on the page's chord name): <name>.CHORD, OZ CHORD 1
+ * and a newline (16 bytes), then the slot as chords.work packs it (CH_SLOT_B) */
+static uint8_t fw_one;
+static const char fw_magic1[16] = {'O', 'Z', ' ', 'C', 'H', 'O', 'R', 'D', ' ', '1', '\n', 0, 0, 0, 0, 0};
+static const char *fw_ext(void) { return fw_one ? fw_ext_one : fw_ext_bank; }
+/* BANK7 (V0): as BANK6, eight notes a slot. BANK6 (U0): as BANK5, OCT signed. BANK5 (T3): as BANK4, STRUM in six bytes. BANK4 (S10): as BANK3, LEN in ticks. BANK3 (S9): the slots, their STRUM, then the bank's global STRUM; BANK2 (R6) ended after the slots'
+ * STRUM (its strummed slots load OWN); BANK1 (R2) had the slots only, and loads with every slot GLOBAL */
+static const char fw_magic[16] = {'O', 'Z', ' ', 'C', 'H', 'O', 'R', 'D', 'S', ' ', 'B', 'A', 'N', 'K', '7', '\n'};
 DATA uint32_t ch_fw_win;
 DATA uint8_t  ch_fw_pushed;
 static uint8_t fw_b, fw_func, fw_ask;
@@ -1130,13 +2016,14 @@ static void fw_at(const char *name) {
     scpy(fw_path, (const char *)SET_PATH, FW_PATH);
     scat(fw_path, "/AUDIO/CHORDS", FW_PATH);
     if (fw_rel[0]) { scat(fw_path, "/", FW_PATH); scat(fw_path, fw_rel, FW_PATH); }
-    if (name) { scat(fw_path, "/", FW_PATH); scat(fw_path, name, FW_PATH); scat(fw_path, fw_ext, FW_PATH); }
+    if (name) { scat(fw_path, "/", FW_PATH); scat(fw_path, name, FW_PATH); scat(fw_path, fw_ext(), FW_PATH); }
 }
 
 static unsigned is_bank(const char *t) {
-    unsigned n = slen(t), m = sizeof fw_ext - 1;
+    const char *e = fw_ext();
+    unsigned n = slen(t), m = slen(e);
     if (n <= m) return 0;
-    for (unsigned i = 0; i < m; i++) if (upc(t[n - m + i]) != fw_ext[i]) return 0;
+    for (unsigned i = 0; i < m; i++) if (upc(t[n - m + i]) != e[i]) return 0;
     return 1;
 }
 
@@ -1155,7 +2042,7 @@ static int fw_scan(void) {
             if (!nm || !nm[0] || nm[0] == '.' || d != !pass || slen(nm) > FW_NLEN) continue;
             if (!d && !is_bank(nm)) continue;
             scpy(fw_name[fw_n], nm, FW_NLEN + 1);
-            if (!d) fw_name[fw_n][slen(nm) - (sizeof fw_ext - 1)] = 0;
+            if (!d) fw_name[fw_n][slen(nm) - slen(fw_ext())] = 0;
             fw_dir[fw_n++] = (uint8_t)d;
         }
     for (unsigned i = 0; i < SCAN_STATE_LEN; i++) st[i] = fw_save[i];
@@ -1184,12 +2071,13 @@ static void fw_draw(void) {
     FN(CLEAR, uint32_t)(s);
     fw_box(s, 0, 0, 127, 63, 0);
     /* the title band: the folder (CHORDS FILES at the top) and the page's bank */
-    char *p = put_s(fw_title, "BANK ");
-    *p++ = (char)('A' + fw_b);
+    char *p;
+    if (fw_one) p = put_u(put_s(fw_title, "SLOT "), ch_slot + 1u);
+    else { p = put_s(fw_title, "BANK "); *p++ = (char)('A' + fw_b); }
     *p = 0;
     int rw = width(FONT, fw_title);
     fw_put(s, 127 - rw, 1, fw_title);
-    fw_put(s, 1, 1, fw_fit(fw_rel[0] ? fw_leaf(fw_rel) : "CHORDS FILES", 127 - rw - 5));
+    fw_put(s, 1, 1, fw_fit(fw_rel[0] ? fw_leaf(fw_rel) : fw_one ? "CHORD FILES" : "CHORDS FILES", 127 - rw - 5));
     fw_box(s, 0, 0, 127, 6, -1);
     if (!fw_n) fw_put(s, 6, FW_TOP, "NO FILES YET");
     for (unsigned r = 0; r < FW_ROWS && fw_top + r < fw_n; r++) {
@@ -1249,12 +2137,13 @@ static int fw_create(void) {
     return 1;
 }
 
-/* back to the page, the cursor on FILE */
+/* back to the page, the cursor on FILE (on the chord's name, from CHORD FILES) */
 static void fw_back(void) {
     if (ch_fw_win) FN(WDESTROY, uint32_t *)(&ch_fw_win);
     ch_fw_closed();
     ch_page_open();
-    ch_menu = 1;
+    ch_menu = fw_one ? 4 : 1;
+    ch_ncur = 0;
     page_draw();
 }
 
@@ -1270,9 +2159,18 @@ static void fw_open(void) {
 /* the page's bank into file name in fw_rel; 0 failed */
 static int fw_write(const char *name) {
     ch_pack((const ChSlot (*)[CH_SLOTS])ch_bank, fw_all);
+    unsigned len = FW_FILE;
+    if (fw_one) {
+        for (unsigned i = 0; i < 16; i++) fw_buf[i] = (uint8_t)fw_magic1[i];
+        copy_bytes(fw_buf + 16, fw_all + (fw_b * CH_SLOTS + ch_slot) * CH_SLOT_B, CH_SLOT_B);
+        len = 16 + CH_SLOT_B;
+    } else {
     for (unsigned i = 0; i < 16; i++) fw_buf[i] = (uint8_t)fw_magic[i];
     const uint8_t *src = fw_all + fw_b * CH_SLOTS * CH_SLOT_B;
     for (unsigned i = 0; i < CH_SLOTS * CH_SLOT_B; i++) fw_buf[16 + i] = src[i];
+    copy_bytes(fw_buf + FW_FILE1, ch_strum[fw_b], ST_BANK_B);
+    copy_bytes(fw_buf + FW_FILE2, ch_strum_g[fw_b], ST_B);
+    }
     fw_at(name);
     if (ch_file_open(fw_path, "w") < 0) {
         static char dir[FW_PATH];
@@ -1282,7 +2180,7 @@ static int fw_write(const char *name) {
         fw_at(name);
         if (ch_file_open(fw_path, "w") < 0) return 0;
     }
-    int ok = ch_file_write(fw_buf, FW_FILE) == 1;
+    int ok = ch_file_write(fw_buf, len) == 1;
     ch_file_close();
     return ok;
 }
@@ -1291,10 +2189,53 @@ static int fw_write(const char *name) {
 static int fw_read(const char *name) {
     fw_at(name);
     if (ch_file_open(fw_path, "r") < 0) return 0;
-    int ok = ch_file_read(fw_buf, FW_FILE) == 1;
+    int ok = ch_file_read(fw_buf, 16) == 1;
+    if (fw_one) {                               /* one chord into the page's slot */
+        for (unsigned i = 0; ok && i < 16; i++) ok = fw_buf[i] == (uint8_t)fw_magic1[i];
+        ok = ok && ch_file_read(fw_buf + 16, CH_SLOT_B) == 1;
+        ch_file_close();
+        if (!ok) return 0;
+        ch_pack((const ChSlot (*)[CH_SLOTS])ch_bank, fw_all);
+        copy_bytes(fw_all + (fw_b * CH_SLOTS + ch_slot) * CH_SLOT_B, fw_buf + 16, CH_SLOT_B);
+        ch_unpack(fw_all, ch_bank);
+        return 1;
+    }
+    for (unsigned i = 0; ok && i < 14; i++) ok = fw_buf[i] == (uint8_t)fw_magic[i];
+    ok = ok && fw_buf[15] == '\n';
+    unsigned ver = ok ? fw_buf[14] - '0' : 0;
+    unsigned old = ver < 7 ? FW_OLD_D : 0;
+    ok = ok && ver >= 1 && ver <= 7
+         && ch_file_read(fw_buf + 16, (ver >= 5 ? FW_FILE : ver >= 3 ? FW3_FILE : ver == 2 ? FW3_FILE2 : FW_FILE1) - 16 - old) == 1;
     ch_file_close();
-    for (unsigned i = 0; ok && i < 16; i++) ok = fw_buf[i] == (uint8_t)fw_magic[i];
     if (!ok) return 0;
+    static ChSlot four[CH_SLOTS];
+    if (old) {                                  /* four notes a slot: read, then the rest moved up */
+        ch_unpack4(fw_buf + 16, CH_SLOTS, four);
+        for (unsigned i = FW_FILE - old; i-- > 16 + CH_SLOTS * CH_SLOT4_B;) fw_buf[i + old] = fw_buf[i];
+    }
+    for (unsigned i = 0; i < CH_SLOTS; i++) {
+        uint8_t *st = ch_strum[fw_b][i];
+        if (ver >= 5) copy_bytes(st, fw_buf + FW_FILE1 + i * ST_B, ST_B);
+        else if (ver >= 2) strum_from3(st, fw_buf + FW_FILE1 + i * ST3_B);
+        else for (unsigned k = 0; k < ST_B; k++) st[k] = 0;
+        strum_clean(st);
+        if (ver == 2) strum_own_old(st);
+        if (ver >= 2 && ver < 4) strum_len_old(st);
+        if (ver == 5) strum_oct_old(st);
+    }
+    if (ver >= 3) {
+        uint8_t *g = ch_strum_g[fw_b];
+        if (ver >= 5) copy_bytes(g, fw_buf + FW_FILE2, ST_B);
+        else strum_from3(g, fw_buf + FW3_FILE2);
+        if (ver == 3) strum_len_old(g);
+        g[ST_CRV] &= (uint8_t)~ST_OWN;
+        strum_clean(g);
+        if (ver == 5) strum_oct_old(g);
+    }
+    if (old) {
+        for (unsigned i = 0; i < CH_SLOTS; i++) ch_bank[fw_b][i] = four[i];
+        return 1;
+    }
     ch_pack((const ChSlot (*)[CH_SLOTS])ch_bank, fw_all);
     uint8_t *dst = fw_all + fw_b * CH_SLOTS * CH_SLOT_B;
     for (unsigned i = 0; i < CH_SLOTS * CH_SLOT_B; i++) dst[i] = fw_buf[16 + i];
@@ -1338,7 +2279,7 @@ static void fw_named(uint32_t confirmed) {
     }
     while (n && nm[n - 1] == ' ') n--;
     nm[n] = 0;
-    if (n) say = fw_write(nm) ? "BANK SAVED" : "CAN'T WRITE THE FILE";
+    if (n) say = fw_write(nm) ? (fw_one ? "CHORD SAVED" : "BANK SAVED") : "CAN'T WRITE THE FILE";
     if (!ch_fw_win && !fw_create()) { ch_page_open(); return; }
     fw_note = 0;
     fw_list(n ? nm : 0, 1);
@@ -1388,20 +2329,22 @@ void ch_fw_yes(void) {
         if (fw_sel < fw_n && !fw_dir[fw_sel]) scpy(fw_ed, fw_name[fw_sel], 17);
         else
             for (unsigned k = 1; k < 100; k++) {
-                *put_u(put_s(fw_ed, "CHORDS "), k) = 0;
+                *put_u(put_s(fw_ed, fw_one ? "CHORD " : "CHORDS "), k) = 0;
                 unsigned j = 0;
                 while (j < fw_n && (fw_dir[j] || !seq(fw_name[j], fw_ed))) j++;
                 if (j == fw_n) break;
             }
-        FN(NAMEED, uint32_t, const char *, char *, uint32_t, void (*)(uint32_t))(16, "BANK NAME", fw_ed, 1, fw_named);
+        FN(NAMEED, uint32_t, const char *, char *, uint32_t, void (*)(uint32_t))(16, fw_one ? "CHORD NAME" : "BANK NAME",
+                                                                                 fw_ed, 1, fw_named);
         return;
     }
-    if (fw_sel >= fw_n) { fw_say("FUNC+YES SAVES THE BANK"); return; }
+    if (fw_sel >= fw_n) { fw_say(fw_one ? "FUNC+YES SAVES THE CHORD" : "FUNC+YES SAVES THE BANK"); return; }
     if (fw_dir[fw_sel]) { fw_enter(fw_sel); return; }
-    if (!asked) { fw_ask = 1; fw_say("YES: REPLACE 16 SLOTS  NO: KEEP"); return; }
+    if (!asked) { fw_ask = 1; fw_say(fw_one ? "YES: REPLACE THE SLOT  NO: KEEP" : "YES: REPLACE 16 SLOTS  NO: KEEP"); return; }
     if (!fw_read(fw_name[fw_sel])) { fw_say("CAN'T READ THE FILE"); return; }
     fw_back();
-    FN(NOTIFY, const char *, unsigned)("BANK LOADED", 0x30);
+    if (fw_one) select_slot(ch_slot);
+    FN(NOTIFY, const char *, unsigned)(fw_one ? "CHORD LOADED" : "BANK LOADED", 0x30);
 }
 
 void ch_fw_fyes(void) { fw_func = 1; ch_fw_yes(); fw_func = 0; }
@@ -1410,17 +2353,25 @@ void ch_fw_none(void) { if (!ch_fw_win) ch_fw_closed(); }
 /* The page's arrows and YES (hooks.s CH_KEYS): UP onto the top row, LEFT / RIGHT along it, DOWN
  * back to the slots; YES on FILE opens CHORDS FILES. */
 static void km_open(void);
+static void sm_open(void);
 void ch_menu_key(unsigned code) {
     if (!ch_win) { ch_win_closed(); return; }
-    if (ch_km) return;
-    if (code == 0x33) { if (!ch_menu) ch_menu = 1; }
-    else if (code == 0x20) ch_menu = 0;
-    else if (code == 0x34) { if (ch_menu > 1) ch_menu--; }
-    else if (code == 0x21) { if (ch_menu && ch_menu < 3) ch_menu++; }
+    if (ch_km || ch_sm) return;
+    /* V0: the notes row (4) between the slots (0) and the top row (1..3) */
+    unsigned n = slot()->v.n, last = n < CH_VOICES ? n + 1 : n;   /* the name, the notes, one '+' */
+    if (code == 0x33) { if (!ch_menu) { ch_menu = 4; ch_ncur = 0; } else if (ch_menu == 4) ch_menu = 1; }
+    else if (code == 0x20) { if (ch_menu == 4) ch_menu = 0; else if (ch_menu) { ch_menu = 4; ch_ncur = 0; } }
+    else if (code == 0x34) { if (ch_menu == 4) { if (ch_ncur) ch_ncur--; } else if (ch_menu > 1) ch_menu--; }
+    else if (code == 0x21) { if (ch_menu == 4) { if (ch_ncur < last) ch_ncur++; } else if (ch_menu && ch_menu < 3) ch_menu++; }
     else if (code == 0x31) {
-        if (ch_menu == 1) { fw_open(); return; }
+        if (ch_menu == 4) {
+            if (!ch_ncur) { fw_one = 1; fw_open(); return; }
+            if (ch_ncur > n) note_add(slot());
+            return;
+        }
+        if (ch_menu == 1) { fw_one = 0; fw_open(); return; }
         if (ch_menu == 2) { km_open(); return; }
-        if (ch_menu) FN(NOTIFY, const char *, unsigned)("NOT BUILT YET", 0x30);
+        if (ch_menu == 3) sm_open();
         return;
     }
     page_draw();
@@ -1477,6 +2428,17 @@ static void commit_trigs(unsigned t, int k, unsigned *moved, unsigned *left) {
         if (n < 0 || n > 127) { (*left)++; continue; }
         ram[0] = cs1[0] = (uint8_t)n;
         (*moved)++;
+        /* V0: the step's record in CHORDS (its strum, its notes 5-8) moves with it */
+        for (unsigned i = 0; i < CAP_N; i++) {
+            uint8_t *c = ch_cap[i];
+            if (c[CAP_BANK] != (U8(BANK) & 15) || c[CAP_PAT] != (U8(UI_PATTERN) & 15) || c[CAP_TRK] != t
+                || c[CAP_STEP] != step) continue;
+            c[CAP_NOTES] = (uint8_t)n;
+            for (unsigned x = 0; x < 4; x++) {
+                int m = c[CAP_X + x] <= 127 ? c[CAP_X + x] + k : -1;
+                c[CAP_X + x] = m >= 0 && m <= 127 ? (uint8_t)m : 0xff;
+            }
+        }
     }
     if (!*moved) return;
     U32(U32(BANK_RAM) + 0x9b332u) = 1;          /* as the chooser's placement (ch_pk_yes) */
@@ -1525,3 +2487,70 @@ void ch_km_yes(void) {
 }
 
 void ch_km_none(void) { if (!ch_km) km_shut(); }
+
+/* ---- R6: STRUM's panel: ALL (every slot's strum on or off), then the slot's MODE, LEN and CRV ----
+ * UP / DOWN pick a row, an encoder (LEVEL too) or LEFT / RIGHT changes it (LEN one a step), YES or NO shuts it. */
+extern const uint8_t ch_sm_layer[];
+
+static void sm_shut(void) {
+    ch_sm = 0;
+    if (ch_sm_pushed) {
+        ch_sm_pushed = 0;
+        FN(LPOP, const void *)(ch_sm_layer);
+    }
+}
+
+static void sm_open(void) {
+    ch_sm = 3;                                  /* the cursor on MODE */
+    FN(LPUSH, const void *)(ch_sm_layer);
+    ch_sm_pushed = 1;
+    page_draw();
+}
+
+void ch_sm_ud(unsigned key) {
+    if (!ch_win || !ch_sm) { sm_shut(); return; }
+    if (key == 0x33) { if (ch_sm > 1) ch_sm--; }
+    else if (ch_sm < SM_ROWS) ch_sm++;
+    page_draw();
+}
+
+void ch_sm_enc(unsigned index, int delta) {
+    (void)index;
+    if (!ch_win || !ch_sm) { sm_shut(); return; }
+    uint8_t *own = ch_strum[ch_win_b][ch_slot];
+    uint8_t *st = own[ST_CRV] & ST_OWN ? own : ch_strum_g[ch_win_b];
+    if (ch_sm == 1) ch_strum_all = delta > 0;
+    else if (ch_sm == 2) {
+        /* OWN starts from the global, so the slot sounds the same until it is changed */
+        if (delta > 0 && !(own[ST_CRV] & ST_OWN)) {
+            copy_bytes(own, ch_strum_g[ch_win_b], ST_B);
+            own[ST_CRV] |= ST_OWN;
+        } else if (delta < 0) own[ST_CRV] &= (uint8_t)~ST_OWN;
+    }
+    else if (ch_sm == 3) st[ST_MODE] = (uint8_t)wrap(st[ST_MODE], delta, ST_MODES);
+    else if (ch_sm == 4) st[ST_LEN] = (uint8_t)clampi(st[ST_LEN] + delta, 0, 127);
+    else if (ch_sm == 5) st[ST_LENB] = (uint8_t)clampi(st[ST_LENB] + delta, 0, 127);
+    else if (ch_sm == 6)
+        st[ST_CRV] = (uint8_t)((st[ST_CRV] & ST_OWN) | wrap(st[ST_CRV] & ~ST_OWN, delta, ST_CRVS));
+    else if (ch_sm == 7) st[ST_OCT] = (uint8_t)clampi((int8_t)st[ST_OCT] + delta, -ST_OCT_MAX, ST_OCT_MAX);
+    else return;
+    page_draw();
+}
+
+/* LEFT / RIGHT in the panel: the row's value one step down / up, as an encoder */
+void ch_sm_lr(unsigned key) { ch_sm_enc(0, key == 0x34 ? -1 : 1); }
+
+void ch_sm_close(void) {
+    sm_shut();
+    if (ch_win) page_draw();
+}
+
+void ch_sm_none(void) { if (!ch_sm) sm_shut(); }
+
+/* FUNC + YES on the page (hooks.s CH_FMAP): with the cursor on STRUM, ALL on or off. */
+void ch_menu_fyes(void) {
+    if (!ch_win) { ch_win_closed(); return; }
+    if (ch_km || ch_sm || ch_menu != 3) return;
+    ch_strum_all = !ch_strum_all;
+    page_draw();
+}

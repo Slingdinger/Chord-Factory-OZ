@@ -4,24 +4,34 @@ Chord progressions for a MIDI track. Each bank holds sixteen chord slots,
 one per trig key. A chord is built (root, type, inversion, spread, octave),
 typed on the trig keys, or voiced from the slot before it by voice leading:
 the module offers the voicings that move the voices least (common notes
-kept, no crossing), best first. At most four voices: one MIDI trig's NOTE
-and NOT2-4. The slots are saved with the project (`chords.work`, a STORE
+kept, no crossing), best first. At most eight notes. A recorded step holds
+the lowest four (one MIDI trig's NOTE and NOT2-4), and CHORDS keeps the rest
+with the step. The slots are saved with the project (`chords.work`, a STORE
 client).
 
 ## The page
 
 SRC pressed again on MIDI NOTE opens the atelier (a PAGES client); again
-closes it. The band shows `CHORDS n/16` and the slot's chord name, then
-the four notes, the sixteen slots, and six cells:
+closes it. The band shows `CHORDS n/16` and the chord last played. Under the
+top row, the notes row: the chord's notes lowest first in eight places, `+` where there is none.
+Then the chord's name (`C MAJ`, `D MIN7`: the root and the TYPE column's name) hard left of the
+sixteen slots, and six cells:
 
 | encoder | | with FUNC held |
 | --- | --- | --- |
-| A | ROOT | VX1: voice 1 a semitone up / down (EDIT) |
-| B | TYPE (21 types: MAJ, MIN, 7, MAJ7, MIN7, HDIM, DIM, DIM7, AUG, SUS2, SUS4, 7SU4, 6, MIN6, ADD9, MAD9, MMA7, 9, MIN9, MAJ9, 5) | VX2 |
-| C | INV | VX3 |
-| D | SPRD: CLS, DRP2, DRP3, OPEN, BASS (OPEN, its bass an octave down), 10E (the bass, the rest an octave up), WIDE (voice k k octaves up) | VX4 |
+| A | ROOT | |
+| B | TYPE (21 types: MAJ, MIN, 7, MAJ7, MIN7, HDIM, DIM, DIM7, AUG, SUS2, SUS4, 7SU4, 6, MIN6, ADD9, MAD9, MMA7, 9, MIN9, MAJ9, 5) | |
+| C | INV | |
+| D | SPRD: CLS, DRP2, DRP3, OPEN, BASS (OPEN, its bass an octave down), 10E (the bass, the rest an octave up), WIDE (voice k k octaves up) | |
 | E | OCT | BASS: free or the root |
-| F | VOIX: the next / previous voice-leading answer, from any chord after a slot that holds one | GAMME: the scale's chord on the next degree (SCALES) |
+| F | VOIX: the next / previous voice-leading answer, from any chord after a slot that holds one: `n/m`, the lowest four notes led, then `An/m`, every note led | GAMME: the scale's chord on the next degree (SCALES) |
+
+**The notes row.** UP from the slots puts the cursor on it (UP again: the top row). LEFT / RIGHT
+move along it. On a note, LEVEL moves it a semitone a detent, over the others (no unison), and
+turned below the bottom it goes; while the chord sounds, only that note is sent again. The cursor
+reaches the name from the first note (LEFT). YES on a `+` adds the note before it an octave up. YES on the
+name opens CHORD FILES, the FILE window for single chords (`AUDIO/CHORDS/<name>.CHORD`): YES
+loads one into the slot (after a confirm), FUNC + YES saves the slot's chord.
 
 A slot is **built** (ROOT .. OCT), **led** (VOIX) or **edited** (notes
 moved or typed by hand). INV, SPRD and OCT only shape a built chord: on a
@@ -41,9 +51,11 @@ CHORDS is a MIDI trig mode (FUNC + DOWN's list: TRACKS, CHROMATIC, CHORDS,
 QUICK MUTE; mode 2, which is SLOTS on the audio tracks). The trig keys
 play the bank's slots through stock's CHROMATIC note, one call per voice,
 so the arpeggiator and the KEY take the chord as keys held. LEDs: green
-for a slot that holds a chord, yellow while held. The trig mode box on the
-main screen shows `n/16`, the chord last played (name and bass, under them
-the spread of a built chord, `VOIX n` or `EDIT`) and the sixteen slots.
+for a slot that holds a chord, yellow while held. No trig mode box is drawn
+on the main screen while CHORDS is the mode: the MIDI pages keep their whole height (the
+CHORDS page and the LEDs show the chords). The CHORDS page's band shows the chord the keys last
+played, as the box did: its name, its bass and how it was made (a built chord's spread, `VOIX n`
+or `EDIT`); before any is played, the edited slot's name.
 
 A chord goes on a trig by live recording (one trig: NOTE and NOT2-4) or,
 in GRID RECORDING, with trigs held and **UP**: a chooser of MAIN MENU's
@@ -79,12 +91,7 @@ T1 MULTI in CHORDS, trig 1 held -> four MULTI voices in sustain, the box shows D
 ## The page's top row and CHORDS FILES (OctaZach R2)
 
 The page sits low, and its top row reads FILE, KEY and STRUM. UP puts the cursor on the row,
-LEFT and RIGHT move along it, and DOWN takes it back to the slots. STRUM is not built yet.
-
-KEY is each bank's transpose, -12 to +12 semitones: with the cursor on it any encoder moves it a
-semitone. The trig keys, the page's audition and what they record play the bank's chords that far
-off; the slots stay as they are. It is saved in chords.work (version 2). YES on KEY opens its menu:
-COMMIT TO SLOTS, COMMIT TO SEQ TRIGS, COMMIT TO BOTH.
+LEFT and RIGHT move along it, and DOWN takes it back to the slots.
 
 FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfolders (`NAME/`, up to
 4 deep) and its bank files (`<name>.CHORDS`).
@@ -97,3 +104,62 @@ FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfold
 
 A file is `OZ CHORDS BANK1` and a newline, then the 16 slots packed as chords.work packs them.
 Each slot is checked on a load, as chords.work's are.
+
+## KEY (OctaZach R3)
+
+KEY moves the page's bank by semitones, -12 to +12, without changing the slots. With the cursor on
+KEY, any encoder or LEVEL moves it one semitone a detent; the row reads KEY +3. The trig keys in CHORDS mode,
+the page's audition and what they record all play that far off. Each bank keeps its own KEY, saved
+in chords.work (version 2; a version 1 file loads with every KEY +0).
+
+YES on KEY opens a menu (NO shuts it):
+
+- COMMIT TO SLOTS moves every chord of the bank (its notes, root and octave), then KEY is +0.
+- COMMIT TO SEQ TRIGS moves the locked NOTE of every step of the page's MIDI track in the pattern
+  edited (NOT2-4 are offsets from it, so the chord moves whole). KEY stays as it is.
+- COMMIT TO BOTH does both, then KEY is +0.
+
+A chord or step that would leave 0..127 is left as it is, and the toast counts it. Steps recorded
+while KEY was set already hold the shifted notes, so COMMIT TO SEQ TRIGS moves them again.
+
+## STRUM (OctaZach R6)
+
+Each slot can play its notes one after another instead of together. Each bank has a global
+strum that every slot follows; a slot set to OWN has its own instead. YES on STRUM opens a panel:
+
+- **ALL** turns strum on or off for every slot (FUNC + YES on STRUM does the same); the top row reads
+  STRUM ON or STRUM OFF.
+- **SLOT**: GLOBAL (MODE, LEN and CRV below are the bank's global) or OWN (they are this slot's;
+  turning OWN on starts from the global).
+- **MODE**: OFF, UP, DOWN, ALT UP (1 3 2 4) or ALT DOWN (4 2 3 1), the voices lowest first.
+- **LEN A** and **LEN B**: the strum's length at the crossfader's A and B sides; between them it
+  slides with the crossfader (the panel's title shows the length now, `XF LEN 42`, when they
+  differ). Each is 0-127 from the first note to the last, in the sequencer's ticks (24 a 1/16, 96 a 1/4;
+  one is about 5 ms at 120 BPM, 127 about a third of a bar), with the nearest fraction beside it: `-` before it when short of it, `+` after it when past it
+  (`23 -1/16`, `25 1/16+`). It follows the tempo.
+- **CRV**: LIN (even gaps), EXP (the gaps shrink: speeding up), LOG (they grow: slowing down), RND
+  (even gaps, each a little off) or SWING (every other gap twice as long).
+- **OCT**: -3 to +3 (0 is OFF): the chord played again that many octaves above (+) or below (-),
+  all within LEN.
+
+UP / DOWN pick a row; an encoder, LEVEL or LEFT / RIGHT changes it; YES or NO shuts the panel. A new bank's global is UP over
+a 1/16 with every slot GLOBAL, and ALL is off. The settings are saved with the project and in FILE's bank files.
+
+The trig keys in CHORDS mode and the page's audition play strummed; letting go of a key before a
+note is due no longer drops it: the strum plays to its end, each note sounding as long as the
+key was held. A new chord ends the last one's strum.
+
+With the track's ARP on, a strummed chord key gives the arpeggiator only its lowest note, and
+each arp step strums the whole chord, moved by the arp's note (RNGE plays it in octaves); the
+strum ends at the next step. With strum off (MODE OFF or ALL off) the arp cycles the chord's notes
+as before.
+
+Recorded steps strum too. A chord recorded live, or placed with TRIG + UP, keeps the strum it was
+played with (its slot's, or the global's, at that moment), so a later change to STRUM leaves it as
+it was; a chord recorded with strum off plays together. On playback the step's first note sounds
+with the step and the rest follow as recorded, through MIDI ROUTING when the track is routed, and
+the step's LEN is lengthened by the strum. The next trig on the track, a stop or a mute ends them,
+as it ends the step. ALL off plays every step's chord together. A step whose notes were edited
+plays together. A copied pattern or MIDI track (FUNC + REC, FUNC + STOP, and its undo) takes its
+steps' strum and notes 5-8 along; a trig copied and pasted (trigs held, REC / STOP) does not. Up
+to 512 such steps are kept in the project (the oldest replaced after that).
