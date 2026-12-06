@@ -32,7 +32,7 @@ STOCK_CALLS = {'sc_track', 'sc_mask', 'sc_keyboard',
                '0x40013904', '0x4003601a', '0x40035f98', '0x400453e2', '0x40044b7c', '0x400455f2', '0x4004550a', '0x4004400c', '0x400444f8',
                '0x40057c84', '0x400356a8', '0x400128a8', '0x40011910',
                '0x40027e00', '0x4009da20', '0x4005a2b8', '0x4004d948',
-               '0x4007f598', '0x4007e664', '0x40099ee4'}   # R2: CHORDS FILES' scan and the name editor
+               '0x4007f598', '0x4007e664', '0x40099ee4', '0x4005578c'}   # R2: CHORDS FILES' scan and the name editor
 
 
 def compiler():

@@ -280,6 +280,12 @@ ch_pk_keys:
         .byte   0x32, 0                 | NO
         .long   ch_pk_close, 0, 0, 0, 0
         .word   0, 0
+| X7: SRC AMP LFO FX1 FX2 close it and open their page (adapter.c ch_any_page)
+        .irp    k, 0x22, 0x23, 0x24, 0x25, 0x26
+        .byte   \k, 0
+        .long   ch_any_page, 0, 0, 0, 0
+        .word   0, 0
+        .endr
         .byte   0xff, 0
         .long   0, 0, 0, 0, 0
         .word   0, 0
@@ -387,6 +393,11 @@ FW_KEYS:
         .byte   0x32, 0
         .long   ch_fw_no, 0, 0, 0, 0
         .word   0, 0
+        .irp    k, 0x22, 0x23, 0x24, 0x25, 0x26
+        .byte   \k, 0
+        .long   ch_any_page, 0, 0, 0, 0
+        .word   0, 0
+        .endr
         .byte   0x34, 0
         .long   ch_fw_left, 0, 0, 0, 0
         .word   0, 0
@@ -435,6 +446,11 @@ KM_KEYS:
         .byte   0x32, 0
         .long   ch_km_no, 0, 0, 0, 0
         .word   0, 0
+        .irp    k, 0x22, 0x23, 0x24, 0x25, 0x26
+        .byte   \k, 0
+        .long   ch_any_page, 0, 0, 0, 0
+        .word   0, 0
+        .endr
         .irp    k, 0x34, 0x21, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d
         .byte   \k, 0
         .long   ch_km_none, 0, 0, 0, 0
@@ -481,6 +497,11 @@ SM_KEYS:
         .irp    k, 0x31, 0x32
         .byte   \k, 0
         .long   ch_sm_close, 0, 0, 0, 0
+        .word   0, 0
+        .endr
+        .irp    k, 0x22, 0x23, 0x24, 0x25, 0x26
+        .byte   \k, 0
+        .long   ch_any_page, 0, 0, 0, 0
         .word   0, 0
         .endr
         .irp    k, 0x34, 0x21

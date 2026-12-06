@@ -1987,7 +1987,7 @@ enum { SCAN_STATE_LEN = 0x10154, SCAN_MAX = 1024, FW_MAX = 64, FW_NLEN = 32, FW_
 static const char fw_ext_bank[] = ".CHORDS", fw_ext_one[] = ".CHORD";
 /* V0: the window also lists single chords (YES on the page's chord name): <name>.CHORD, OZ CHORD 1
  * and a newline (16 bytes), then the slot as chords.work packs it (CH_SLOT_B) */
-static uint8_t fw_one;
+static DATA uint8_t fw_one;
 static const char fw_magic1[16] = {'O', 'Z', ' ', 'C', 'H', 'O', 'R', 'D', ' ', '1', '\n', 0, 0, 0, 0, 0};
 static const char *fw_ext(void) { return fw_one ? fw_ext_one : fw_ext_bank; }
 /* BANK7 (V0): as BANK6, eight notes a slot. BANK6 (U0): as BANK5, OCT signed. BANK5 (T3): as BANK4, STRUM in six bytes. BANK4 (S10): as BANK3, LEN in ticks. BANK3 (S9): the slots, their STRUM, then the bank's global STRUM; BANK2 (R6) ended after the slots'
@@ -1998,7 +1998,8 @@ DATA uint8_t  ch_fw_pushed;
 static uint8_t fw_b, fw_func, fw_ask;
 static unsigned fw_n, fw_sel, fw_top;
 static const char *fw_note;
-static char fw_rel[FW_RLEN + 1];                /* the folder listed, under AUDIO/CHORDS ("" the top) */
+/* W0: in .data: read before the window first writes it, and the unit boots .bss nonzero (a junk folder: NO FILES YET) */
+static DATA char fw_rel[FW_RLEN + 1];                /* the folder listed, under AUDIO/CHORDS ("" the top) */
 static char fw_name[FW_MAX][FW_NLEN + 1];       /* the rows: folders first, then the files (no extension) */
 static uint8_t fw_dir[FW_MAX];
 static char fw_path[FW_PATH], fw_line[48], fw_ed[FW_NLEN + 1], fw_title[16];
@@ -2314,8 +2315,11 @@ void ch_fw_left(void) {
     if (fw_rel[0]) fw_up();
 }
 
+/* X7 (Zach's rule for every window: NO steps back one screen): a folder -> the one above; the
+ * top -> the page */
 void ch_fw_no(void) {
     if (ch_fw_win && fw_ask) { fw_ask = 0; fw_say("KEPT"); return; }
+    if (ch_fw_win && fw_rel[0]) { fw_ask = 0; fw_up(); return; }
     fw_back();
 }
 
@@ -2548,6 +2552,20 @@ void ch_sm_close(void) {
 }
 
 void ch_sm_none(void) { if (!ch_sm) sm_shut(); }
+
+/* X7 (Zach's rule for every window): SRC AMP LFO FX1 FX2 (0x22-0x26) in a CHORDS window (FILES,
+ * KEY's menu, STRUM's panel, the chooser) close it and the page, and open their page (stock's page
+ * key, as MULTI's mf_k_page). */
+#define PAGE_KEY 0x4005578cu
+void ch_any_page(unsigned key) {
+    km_shut();
+    sm_shut();
+    if (ch_fw_win) FN(WDESTROY, uint32_t *)(&ch_fw_win);
+    ch_fw_closed();
+    ch_pk_close();
+    page_close();
+    FN(PAGE_KEY, unsigned, unsigned)(key, 1);
+}
 
 /* FUNC + YES on the page (hooks.s CH_FMAP): with the cursor on STRUM, ALL on or off. */
 void ch_menu_fyes(void) {

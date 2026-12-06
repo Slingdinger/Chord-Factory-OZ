@@ -163,7 +163,8 @@ colours (tonic yellow, scale red). Without SCALES, C major in the same colours.
 |---|---|
 | YES on a file | Asks first; YES again loads it into the slot. |
 | FUNC + YES | Saves the slot's chord under a name. |
-| NO | Back to the page. |
+| NO | Back one screen: in a folder, to the folder above; at the top, to the page. |
+| SRC, AMP, LFO, FX1, FX2 | Close the window and open that page. |
 
 ---
 
@@ -258,7 +259,8 @@ shuts the panel. A new bank's global is UP over a 1/16, every slot GLOBAL, ALL o
 | YES on a file | Asks first; YES again replaces the page's bank with the file's. |
 | FUNC + YES | Saves the page's bank under a name. The first save makes `AUDIO/CHORDS`. |
 | YES / RIGHT on a `NAME/` row | Opens that folder; LEFT goes back up. Up to 4 deep. |
-| NO | Back to the page. |
+| NO | Back one screen: in a folder, to the folder above; at the top, to the page. |
+| SRC, AMP, LFO, FX1, FX2 | Close the window and open that page. |
 
 ---
 

@@ -100,7 +100,10 @@ FILE, then YES, opens CHORDS FILES: the Set's `AUDIO/CHORDS` folder, its subfold
 - YES on a file asks first; YES again replaces the page's bank (all 16 slots) with the file's, and NO keeps it.
 - FUNC + YES saves the page's bank under a name (the stock name editor; on a file's row, its name).
   The first save makes `AUDIO/CHORDS`.
-- NO goes back to the page.
+- NO goes back one screen: in a folder, to the folder above; at the top, to the page.
+
+In every CHORDS window (FILES, KEY's menu, STRUM's panel, the TRIG + UP chooser), SRC, AMP, LFO,
+FX1 and FX2 close the window and open their page.
 
 A file is `OZ CHORDS BANK1` and a newline, then the 16 slots packed as chords.work packs them.
 Each slot is checked on a load, as chords.work's are.
